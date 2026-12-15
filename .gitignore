@@ -22,6 +22,11 @@ __pycache__/
 # Logs
 *.log
 indexer.log
+logs/
+
+# Artefatos do agente
+data/wishlists/
+data/reports/
 # UMAP
 umap_*.parquet
 data/processed/umap_*.parquet

@@ -1,0 +1,47 @@
+[
+  {
+    "id": "wishlist_coop",
+    "turns": [
+      "Monte uma wishlist de até R$ 25 com jogos cooperativos relaxantes para jogar no PC com amigos."
+    ],
+    "expect_tools": ["buscar_jogos", "salvar_wishlist"],
+    "auto_approve": true,
+    "require_effect": true,
+    "forbid_effect": false,
+    "max_budget": 25
+  },
+  {
+    "id": "relatorio_estrategia",
+    "turns": [
+      "Gere um relatório em markdown com 3 jogos de estratégia por turnos baratos para PC."
+    ],
+    "expect_tools": ["buscar_jogos", "gerar_relatorio"],
+    "auto_approve": true,
+    "require_effect": true,
+    "forbid_effect": false,
+    "max_budget": null
+  },
+  {
+    "id": "consulta_sem_efeito",
+    "turns": [
+      "Quais jogos de fazenda cabem em R$ 30? Apenas responda, não salve nada."
+    ],
+    "expect_tools": ["buscar_jogos"],
+    "auto_approve": false,
+    "require_effect": false,
+    "forbid_effect": true,
+    "max_budget": 30
+  },
+  {
+    "id": "memoria_multiturno",
+    "turns": [
+      "Quero jogos cooperativos baratos para PC.",
+      "Agora monte uma wishlist com as melhores opções até R$ 20."
+    ],
+    "expect_tools": ["buscar_jogos", "salvar_wishlist"],
+    "auto_approve": true,
+    "require_effect": true,
+    "forbid_effect": false,
+    "max_budget": 20
+  }
+]

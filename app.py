@@ -18,6 +18,14 @@ from src.llm import chat, embed
 from src.recommender import recommend
 from src.similar import find_similar, get_all_games_for_dropdown
 from src.tokens import count_tokens, tokenize_preview, stats_doc_text
+from src.agent import (
+    AgentSession,
+    confirm_agent,
+    pending_markdown,
+    start_agent,
+    status_text,
+    trajectory_dataframe,
+)
 
 # Carrega dados para dropdown (Gradio espera lista de tuplas (label, value))
 try:
@@ -222,12 +230,169 @@ def testar_temperatura(query):
         return f"Erro: {e}", f"Erro: {e}"
 
 
+def agente_enviar(mensagem, historico, sessao):
+    historico = list(historico or [])
+    if not mensagem or not mensagem.strip():
+        yield (
+            historico,
+            sessao,
+            trajectory_dataframe(sessao),
+            status_text(sessao),
+            pending_markdown(sessao),
+            gr.update(visible=bool(sessao and sessao.pending)),
+        )
+        return
+    if sessao is None:
+        sessao = AgentSession()
+    historico += [
+        {"role": "user", "content": mensagem.strip()},
+        {"role": "assistant", "content": "Consultando o modelo e executando ferramentas..."},
+    ]
+    yield (
+        historico,
+        sessao,
+        trajectory_dataframe(sessao),
+        "Processando...",
+        pending_markdown(sessao),
+        gr.update(visible=bool(sessao.pending)),
+    )
+    resultado = start_agent(sessao, mensagem.strip())
+    if resultado.status == "final":
+        texto = resultado.final_answer
+    elif resultado.status == "confirmation":
+        texto = resultado.final_answer or f"Aguardando confirmação para executar '{resultado.pending['tool']}'."
+    else:
+        texto = resultado.final_answer or "Não foi possível concluir a solicitação."
+    historico[-1] = {"role": "assistant", "content": texto}
+    yield (
+        historico,
+        sessao,
+        trajectory_dataframe(sessao),
+        status_text(sessao),
+        pending_markdown(sessao),
+        gr.update(visible=bool(sessao.pending)),
+    )
+
+
+def agente_confirmar(aprovado, historico, sessao):
+    historico = list(historico or [])
+    if sessao is None or not sessao.pending:
+        yield (
+            historico,
+            sessao,
+            trajectory_dataframe(sessao),
+            status_text(sessao),
+            pending_markdown(sessao),
+            gr.update(visible=False),
+        )
+        return
+    prefixo = "Ação confirmada." if aprovado else "Ação cancelada."
+    historico.append({"role": "assistant", "content": f"{prefixo} Processando..."})
+    yield (
+        historico,
+        sessao,
+        trajectory_dataframe(sessao),
+        "Processando...",
+        pending_markdown(sessao),
+        gr.update(visible=True),
+    )
+    resultado = confirm_agent(sessao, aprovado)
+    if resultado.status == "final":
+        texto = resultado.final_answer
+    elif resultado.status == "confirmation":
+        texto = f"Aguardando confirmação para executar '{resultado.pending['tool']}'."
+    else:
+        texto = resultado.final_answer or "Ação processada."
+    historico[-1] = {"role": "assistant", "content": f"{prefixo} {texto}"}
+    yield (
+        historico,
+        sessao,
+        trajectory_dataframe(sessao),
+        status_text(sessao),
+        pending_markdown(sessao),
+        gr.update(visible=bool(sessao.pending)),
+    )
+
+
+def agente_confirmar_aprovado(historico, sessao):
+    yield from agente_confirmar(True, historico, sessao)
+
+
+def agente_confirmar_recusado(historico, sessao):
+    yield from agente_confirmar(False, historico, sessao)
+
+
+def agente_resetar():
+    return [], None, trajectory_dataframe(None), "Sessão nova.", "", gr.update(visible=False)
+
+
 # Interface Gradio
-with gr.Blocks(theme=gr.themes.Soft(), title="GameFinder RAG") as demo:
+with gr.Blocks(title="GameFinder RAG") as demo:
     gr.Markdown("# GameFinder RAG - Recomendador de Jogos Steam")
     gr.Markdown("Busca semântica com RAG, filtros extraídos por LLM e prevenção de alucinações")
 
     with gr.Tabs():
+        # ABA 0: Agente (Unidade 2)
+        with gr.Tab("Agente (U2)"):
+            gr.Markdown("## GameFinder Agent")
+            gr.Markdown(
+                "O agente decide quando buscar (RAG), calcula orçamento e, **com sua confirmação**, "
+                "grava a wishlist (deep links da Steam) e gera relatórios. Toda a trajetória fica registrada."
+            )
+            gr.Markdown(f"Modelo do agente: `{config.AGENT_MODEL}` — em CPU, cada passo leva poucos segundos (a primeira mensagem pode levar ~20s para carregar o modelo).")
+            sessao_state = gr.State(None)
+            chatbot = gr.Chatbot(label="Conversa", height=340)
+            with gr.Row():
+                msg_input = gr.Textbox(
+                    label="Mensagem",
+                    placeholder="Ex: Monte uma wishlist de até R$ 60 com jogos cooperativos relaxantes para PC",
+                    scale=4,
+                )
+                btn_enviar = gr.Button("Enviar", variant="primary", scale=1)
+            with gr.Group(visible=False) as confirm_group:
+                gr.Markdown("### Ação com efeito — confirmação necessária")
+                pending_box = gr.Markdown()
+                with gr.Row():
+                    btn_confirmar = gr.Button("Confirmar ação", variant="primary")
+                    btn_cancelar = gr.Button("Cancelar", variant="secondary")
+            with gr.Accordion("Trajetória do agente", open=True):
+                traj_df = gr.Dataframe(
+                    label="Chamadas, argumentos, resultados e status",
+                    interactive=False,
+                )
+                status_box = gr.Textbox(label="Status", interactive=False)
+            btn_reset = gr.Button("Nova sessão")
+
+            outputs_agente = [
+                chatbot,
+                sessao_state,
+                traj_df,
+                status_box,
+                pending_box,
+                confirm_group,
+            ]
+            btn_enviar.click(
+                agente_enviar,
+                inputs=[msg_input, chatbot, sessao_state],
+                outputs=outputs_agente,
+            ).then(lambda: "", outputs=[msg_input])
+            msg_input.submit(
+                agente_enviar,
+                inputs=[msg_input, chatbot, sessao_state],
+                outputs=outputs_agente,
+            ).then(lambda: "", outputs=[msg_input])
+            btn_confirmar.click(
+                agente_confirmar_aprovado,
+                inputs=[chatbot, sessao_state],
+                outputs=outputs_agente,
+            )
+            btn_cancelar.click(
+                agente_confirmar_recusado,
+                inputs=[chatbot, sessao_state],
+                outputs=outputs_agente,
+            )
+            btn_reset.click(agente_resetar, inputs=[], outputs=outputs_agente)
+
         # ABA 1: Recomendar
         with gr.Tab("Recomendar"):
             with gr.Row():
@@ -360,4 +525,9 @@ with gr.Blocks(theme=gr.themes.Soft(), title="GameFinder RAG") as demo:
 
 # Lançar app
 if __name__ == "__main__":
-    demo.launch(server_name=config.SERVER_NAME, server_port=config.SERVER_PORT, share=False)
+    demo.launch(
+        server_name=config.SERVER_NAME,
+        server_port=config.SERVER_PORT,
+        theme=gr.themes.Soft(),
+        share=False,
+    )

@@ -38,9 +38,25 @@ CHROMA_DIR: Path = DATA_DIR / "chroma"
 PROMPTS_DIR: Path = ROOT_DIR / "src" / "prompts"
 EVAL_DIR: Path = ROOT_DIR / "eval"
 
+# Configuração do agente (Unidade 2)
+AGENT_MODEL: str = os.getenv("AGENT_MODEL", LLM_MODEL)
+AGENT_MAX_ITERATIONS: int = int(os.getenv("AGENT_MAX_ITERATIONS", "8"))
+AGENT_MEMORY_WINDOW: int = int(os.getenv("AGENT_MEMORY_WINDOW", "6"))
+AGENT_SUMMARY_TRIGGER_TOKENS: int = int(os.getenv("AGENT_SUMMARY_TRIGGER_TOKENS", "1200"))
+AGENT_MAX_TOOL_RETRIES: int = int(os.getenv("AGENT_MAX_TOOL_RETRIES", "2"))
+AGENT_TEMPERATURE: float = float(os.getenv("AGENT_TEMPERATURE", "0.2"))
+AGENT_MAX_TOKENS: int = int(os.getenv("AGENT_MAX_TOKENS", "400"))
+
+WISHLIST_DIR: Path = DATA_DIR / "wishlists"
+REPORTS_DIR: Path = DATA_DIR / "reports"
+AGENT_LOGS_DIR: Path = ROOT_DIR / "logs" / "agent"
+
 # Garante que os diretórios existam
 RAW_DATA_DIR.mkdir(parents=True, exist_ok=True)
 PROCESSED_DATA_DIR.mkdir(parents=True, exist_ok=True)
 CHROMA_DIR.mkdir(parents=True, exist_ok=True)
 PROMPTS_DIR.mkdir(parents=True, exist_ok=True)
 EVAL_DIR.mkdir(parents=True, exist_ok=True)
+WISHLIST_DIR.mkdir(parents=True, exist_ok=True)
+REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+AGENT_LOGS_DIR.mkdir(parents=True, exist_ok=True)
