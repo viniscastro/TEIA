@@ -1,102 +1,156 @@
-# Correções do Agente e Pipeline RAG (Unidade 2)
+# Documentação do Agente GameFinder (Unidade 2)
 
-Registro das correções aplicadas ao núcleo agêntico e ao pipeline RAG do **GameFinder RAG** (disciplina TEIA - IFPE), com causa raiz, solução e forma de validação de cada alteração.
+Na Unidade 2, o recomendador RAG construído na Unidade 1 deixa de apenas **responder** e passa a **agir**: o LLM decide quais ferramentas chamar, em que ordem, mantém memória da conversa, registra a trajetória e pede confirmação humana antes de qualquer ação com efeito colateral.
 
-## Visão Geral
+Este documento explica como a implementação atende ao enunciado da 2ª Unidade.
 
-| # | Correção | Arquivo | O que mudou |
-|---|----------|---------|-------------|
-| 1 | Contador de passos consumido em confirmações pendentes | `src/agent.py:285` | `step_count` movido para depois das validações |
-| 2 | Filtros manuais da UI ignorados na busca vetorial | `src/recommender.py:139` | Retriever passou a receber `parsed_dict` |
-| 3 | Comando de indexação incorreto na mensagem de erro | `src/retriever.py:89` | Aponta `python -m src.indexer` |
-| 4 | Erro ao confirmar ação na interface do agente | `app.py` | Generators explícitos com `yield from` |
+## Ideia Geral
 
-## Detalhamento
+Na Unidade 1 o fluxo era `pedido → parser → retriever → LLM → recomendação`. Na Unidade 2 esse fluxo evolui para um **agente ReAct** que, a cada passo, decide entre chamar uma ferramenta ou responder, usando o RAG como apenas mais uma ferramenta de busca que ele decide quando usar (RAG agêntico).
 
-### 1. Contador de passos consumido em confirmações pendentes
+## Arquitetura
 
-**Arquivo:** `src/agent.py` (linha 285)
+```mermaid
+flowchart TD
+    User([Usuário / Aba Agente U2]) -->|Pedido| Agent[src/agent.py: laço ReAct]
+    Agent -->|JSON com pensamento + ação| LLM[LLM: decide próxima ação]
+    Agent --> Mem[(src/memory.py: janela + resumo + preferências)]
+    LLM -->|action| Tools[src/tools.py: ferramentas Pydantic]
+    Tools -->|leitura| Catalog[(Catálogo + ChromaDB)]
+    Tools -->|efeito| Confirm{Confirmação humana?}
+    Confirm -->|Aprovar| Storage[src/storage.py: wishlist/relatório]
+    Confirm -->|Recusar| Agent
+    Tools -->|observação| Agent
+    Agent -->|final_answer| User
+    Agent -.->|cada passo| Logs[(logs/agent/sessão.jsonl)]
+```
 
-- **Problema:** O laço ReAct (`_loop`) incrementava `session.step_count` antes de validar se a ação exigia confirmação humana. Ações com efeito (`salvar_wishlist`, `gerar_relatorio`) entravam em estado `pending` sem executar, mas já consumiam um passo, fazendo o agente atingir `AGENT_MAX_ITERATIONS` (padrão 8) prematuramente e encerrar antes de concluir.
-- **Causa raiz:** `session.step_count += 1` estava posicionado logo após a decisão da ação e antes do bloco `if spec.requires_confirmation:`, contando o passo independentemente de a ferramenta ter sido executada.
-- **Solução:** O incremento foi movido para depois de todas as validações (ferramenta existe, argumentos válidos, chamada não duplicada, limite de buscas não atingido) e imediatamente antes do bloqueio de `requires_confirmation`. Confirmações pendentes deixam de consumir iterações do laço.
+| Módulo | Responsabilidade |
+|--------|------------------|
+| `src/agent.py` | Laço ReAct, sessão, decisão de ação vs. resposta, confirmação humana |
+| `src/tools.py` | Ferramentas com schema Pydantic, validação de argumentos e execução |
+| `src/memory.py` | Memória de curto prazo: janela deslizante, sumarização e preferências |
+| `src/trajectory.py` | Registro da trajetória em arquivo JSONL |
+| `src/storage.py` | Gravação segura de wishlist/relatório com deep links da Steam |
+| `src/prompts/agent_system.txt` | System prompt que orienta o agente e declara as ferramentas |
+| `app.py` | Aba "Agente (U2)" na interface Gradio |
 
-**Como validar:**
+## Laço ReAct
 
-1. Inicie o app (`python app.py`) e acesse a aba **Agente (U2)**.
-2. Envie um pedido que gere ação com efeito: `"Monte uma wishlist de até R$ 40 com jogos cooperativos para PC"`.
-3. O agente deve parar no estado `confirmation` (não `max_steps`).
-4. Clique em **Confirmar ação**; a wishlist é gravada em `data/wishlists/` e o agente finaliza com `final_answer`.
+O núcleo do agente é o laço `_loop` em `src/agent.py`, que executa até `AGENT_MAX_ITERATIONS`:
 
-### 2. Filtros manuais da UI ignorados na busca vetorial
+1. **Invoca o LLM** (`src/llm.py`, modelo `AGENT_MODEL`) com o system prompt + memória recente.
+2. **Interpreta a decisão** (`_normalize_decision`) no formato JSON:
+   - Ação: `{"thought": "...", "action": "...", "action_input": {...}}`
+   - Resposta final: `{"thought": "...", "final_answer": "..."}`
+3. **Valida a ação**: a ferramenta existe? os argumentos são válidos (Pydantic)? não é duplicada? não estourou o limite de buscas?
+4. **Executa ou pausa**: ferramentas de leitura executam direto; ferramentas de efeito pausam e aguardam confirmação.
+5. **Registra a observação** na memória e na trajetória, e repete o laço.
 
-**Arquivo:** `src/recommender.py` (linha 139)
+Quando o LLM devolve `final_answer`, o laço encerra e a resposta é exibida ao usuário.
 
-- **Problema:** Os filtros definidos na interface Gradio (preço máximo via slider, plataforma via dropdown) eram mesclados em `parsed_dict`, mas a chamada ao retriever passava o objeto `parsed` original, sem os overrides. Os filtros manuais eram silenciosamente ignorados pelo ChromaDB.
-- **Causa raiz:** `retrieve_candidates(parsed, ...)` usava o `ParsedQuery` retornado pelo parser, descartando o dicionário `parsed_dict` que continha os `override_filters` da interface.
-- **Solução:** A chamada foi alterada para `retrieve_candidates(parsed_dict, ...)`, garantindo que preço máximo e plataforma selecionados pelo usuário restrinjam a busca vetorial.
+## Ferramentas
 
-**Como validar:**
+As ferramentas são declaradas em `src/tools.py` com schemas Pydantic e um `ToolSpec` (nome, descrição, modelo de argumentos, função e flag de confirmação). O `describe_tools()` gera a lista de assinaturas que é injetada no system prompt.
 
-1. Na aba **Recomendar**, defina preço máximo baixo (ex.: R$ 20) e plataforma (ex.: `windows`).
-2. Envie um pedido genérico.
-3. Confira os candidatos recuperados: todos devem respeitar preço e plataforma.
+| Ferramenta | Tipo | Schema de argumentos | Descrição |
+|------------|------|----------------------|-----------|
+| `buscar_jogos` | leitura | `BuscarJogosArgs` | Busca semântica (RAG) no ChromaDB com filtros de preço, plataforma, coop, multiplayer e ano. |
+| `detalhes_jogo` | leitura | `DetalhesJogoArgs` | Metadados completos de um `app_id`. |
+| `jogos_parecidos` | leitura | `JogosParecidosArgs` | Jogos vetorialmente similares a um `app_id`. |
+| `calcular_orcamento` | leitura | `CalcularOrcamentoArgs` | Soma preços e verifica se cabem no orçamento. |
+| `salvar_wishlist` | **efeito** | `SalvarWishlistArgs` | Grava `.json`, `.md` e `.html` com deep links da Steam em `data/wishlists/`. |
+| `gerar_relatorio` | **efeito** | `GerarRelatorioArgs` | Gera relatório em Markdown em `data/reports/`. |
 
-### 3. Comando de indexação incorreto na mensagem de erro
+O requisito pede **no mínimo três ferramentas, pelo menos uma que age** (grava/cria arquivo). Aqui há **seis**, sendo **duas com efeito** (`salvar_wishlist` e `gerar_relatorio`).
 
-**Arquivo:** `src/retriever.py` (linha 89)
+## Memória
 
-- **Problema:** A mensagem de erro orientava a rodar `python src/indexer.py`, que falha porque o módulo usa imports do tipo `from src import config`, compatíveis apenas com `python -m src.indexer` (a partir da raiz).
-- **Solução:** A mensagem foi corrigida para apontar ao comando válido:
+A memória de curto prazo (`src/memory.py`, classe `ConversationMemory`) combina três estratégias, declaradas e justificadas:
+
+- **Janela deslizante:** apenas as últimas `AGENT_MEMORY_WINDOW` (6) mensagens são enviadas ao LLM, controlando o tamanho do contexto.
+- **Sumarização:** quando o histórico ultrapassa a janela e o total de tokens passa de `AGENT_SUMMARY_TRIGGER_TOKENS` (1200), as mensagens antigas são resumidas pelo próprio LLM.
+- **Preferências:** restrições importantes (orçamento, plataforma, coop, multiplayer, ano) ficam num dicionário que **nunca é resumido**, garantindo consistência entre turnos.
+
+O RAG da Unidade 1 virou a ferramenta `buscar_jogos`: o agente decide **quando** consultar o ChromaDB, em vez de fazê-lo sempre.
+
+## Trajetória
+
+Cada passo do agente é registrado por `src/trajectory.py` em `logs/agent/<session_id>.jsonl`, com `timestamp`, `step`, `thought`, `action`, `action_input`, `observation`, `status` e `duration`. A aba **Agente (U2)** exibe a trajetória em tempo real numa tabela (`trajectory_dataframe`), atendendo ao requisito de tornar visíveis as chamadas, argumentos, resultados e o número de passos.
+
+## Segurança
+
+O requisito R4 é atendido por quatro mecanismos:
+
+- **Limite de iterações:** `AGENT_MAX_ITERATIONS=8` interrompe o laço caso o agente não conclua.
+- **Validação de argumentos:** toda chamada passa por `validate_args` (Pydantic); argumentos inválidos geram observação de erro e não executam.
+- **Sem código arbitrário:** nenhuma ferramenta usa `eval`/`exec`; só funções fixas do catálogo.
+- **Confirmação humana:** ferramentas com `requires_confirmation=True` **pausam** o laço e só executam após aprovação explícita (`confirm_agent`). Ao cancelar, nenhum arquivo é gravado.
+
+Reforços adicionais:
+
+- Uma ação com efeito já executada **não pode ser repetida** com os mesmos argumentos (dedup via `_effect_key`).
+- Nomes de arquivo são normalizados (slug) e confinados ao diretório do projeto (`_safe_path`), protegendo contra path traversal.
+- O agente só cita jogos retornados pelas ferramentas; `app_id`s inexistentes são bloqueados (anti-alucinação).
+
+## Interface
+
+A aba **Agente (U2)** em `app.py` oferece:
+
+- **Chatbot** para a conversa com o agente.
+- **Grupo de confirmação** que aparece apenas quando há ação com efeito pendente, com botões **Confirmar ação** e **Cancelar**.
+- **Trajetória** (tabela) e **Status** (passos/pendente/finalizado) em tempo real.
+- **Nova sessão** para reiniciar o estado.
+
+Por padrão o agente usa `qwen2.5:3b` (`AGENT_MODEL`) para responder em poucos segundos em CPU.
+
+## Atendimento aos Requisitos da Unidade 2
+
+| Requisito do enunciado | Como foi atendido | Onde |
+|------------------------|-------------------|------|
+| Ferramentas próprias com schema (Pydantic), ≥3, ≥1 com efeito | 6 ferramentas, 2 com efeito | `src/tools.py` |
+| LLM decide quais ferramentas chamar e em que ordem | Laço ReAct (`_loop`) | `src/agent.py` |
+| Memória de curto prazo com estratégia declarada | Janela + sumarização + preferências | `src/memory.py` |
+| RAG como ferramenta de busca (RAG agêntico) | `buscar_jogos` decide quando usar o ChromaDB | `src/tools.py` |
+| Trajetória visível (chamadas, argumentos, resultados, nº passos) | JSONL + tabela no Gradio | `src/trajectory.py`, `app.py` |
+| R4. Limite de iterações | `AGENT_MAX_ITERATIONS=8` | `src/config.py`, `src/agent.py` |
+| R4. Validação de argumentos | `validate_args` (Pydantic) | `src/tools.py` |
+| R4. Sem execução de código arbitrário (eval) | Só funções fixas do catálogo | `src/tools.py` |
+| R4. Confirmação humana antes de ação com efeito | `requires_confirmation=True` + `confirm_agent` | `src/tools.py`, `src/agent.py`, `app.py` |
+| Interface web sem depender do Colab | Gradio local (`python app.py`) | `app.py` |
+| Chaves apenas em `.env` (gitignored) | `.env` no `.gitignore`, modelo em `.env.example` | `.env.example`, `.gitignore` |
+| README com problema, diagrama, ferramentas e memória | README.md com diagrama mermaid e seções dedicadas | `README.md` |
+
+## Como Executar
 
 ```bash
+# (Pré-requisito) modelos no Ollama
+ollama pull qwen2.5:3b
+ollama pull nomic-embed-text
+
+# Preparar dados e indexar (uma vez)
+python -m src.data_prep
 python -m src.indexer
+
+# Iniciar a interface
+python app.py
 ```
 
-### 4. Erro ao confirmar ação na interface do agente
-
-**Arquivo:** `app.py` (funções `agente_confirmar_aprovado` / `agente_confirmar_recusado`)
-
-- **Problema:** Os botões **Confirmar ação** e **Cancelar** usavam uma `lambda` que retornava o generator de `agente_confirmar(...)` sem iterá-lo. O Gradio só trata uma função como *streaming* quando ela é um *generator function* de verdade, então tentava mapear o objeto generator único para 6 saídas e lançava `ValueError: needed 6 outputs, returned 1`.
-- **Solução:** Foram criadas duas funções generator explícitas e os botões passaram a referenciá-las diretamente:
-
-```python
-def agente_confirmar_aprovado(historico, sessao):
-    yield from agente_confirmar(True, historico, sessao)
-
-
-def agente_confirmar_recusado(historico, sessao):
-    yield from agente_confirmar(False, historico, sessao)
-```
-
-**Como validar:**
-
-1. Na aba **Agente (U2)**, gere uma wishlist ou relatório até a tela de confirmação.
-2. Clique em **Confirmar ação** (ou **Cancelar**).
-3. O agente deve executar (ou recusar) a ação e retornar uma resposta final, sem o `ValueError`.
-
-## Matriz de Validação
-
-| Correção | Arquivo | Comando de teste | Resultado esperado |
-|----------|---------|------------------|--------------------|
-| Contador de passos | `src/agent.py` | Pedido de wishlist + confirmar | Status `confirmation` → `final`, não `max_steps` |
-| Filtros da UI | `src/recommender.py` | Aba Recomendar com preço/plataforma | Candidatos respeitam filtros manuais |
-| Comando indexação | `src/retriever.py` | `python -m src.indexer` | Indexa coleções com sucesso |
-| Confirmação UI | `app.py` | Botão Confirmar na aba Agente | Executa ação sem `ValueError` |
-| Testes unitários | `tests/test_agent_unit.py` | `python -m pytest tests -q` | 9 testes passando |
-
-## Como Executar os Testes
+## Como Testar
 
 ```bash
-# Testes unitários do agente (sem LLM)
+# Testes unitários do núcleo agêntico (sem LLM)
 python -m pytest tests -q
 
-# Validação dos cenários do agente (sem LLM)
+# Validação dos cenários (sem LLM)
 python -m eval.agent_evaluate --dry-run
+
+# Avaliação real do agente (usa o LLM configurado)
+python -m eval.agent_evaluate --limit 1
 ```
 
-## Notas para o Professor
+Na aba **Agente (U2)**, exemplos de pedidos:
 
-- Nenhum limite do agente (`AGENT_MAX_ITERATIONS=8`, `requires_confirmation=True`) foi alterado; apenas o consumo indevido de passos foi corrigido.
-- A confirmação humana continua obrigatória para `salvar_wishlist` e `gerar_relatorio`, preservando o requisito de segurança da Unidade 2.
-- Artefatos de ações confirmadas ficam em `data/wishlists/` e `data/reports/`; as trajetórias, em `logs/agent/`.
+- "Monte uma wishlist de até R$ 25 com jogos cooperativos relaxantes para PC."
+- "Gere um relatório com 3 jogos de estratégia por turnos baratos."
+- "Quais jogos de fazenda cabem em R$ 30? Não salve nada."

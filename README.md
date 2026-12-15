@@ -33,7 +33,7 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    User([Usuário / Aba "Agente (U2)"]) -->|Pedido| Agent[src/agent.py: laço ReAct]
+    User([Usuário / Aba Agente U2]) -->|Pedido| Agent[src/agent.py: laço ReAct]
     Agent -->|JSON com pensamento + ação| LLM[LLM: decide próxima ação]
     Agent --> Mem[(src/memory.py: janela + resumo + preferências)]
     LLM -->|action| Tools[src/tools.py: ferramentas Pydantic]
@@ -187,6 +187,8 @@ A interface possui 5 abas principais (a primeira pertence à Unidade 2):
 
 Na Unidade 2 o recomendador RAG evolui para um **agente** que decide quais ferramentas usar, mantém memória da conversa, registra a trajetória e pede confirmação humana antes de qualquer ação com efeito colateral.
 
+Documentação completa da implementação, mapeada aos requisitos da unidade: `DOCUMENTACAO_AGENTE.md`.
+
 ### Ferramentas
 
 | Ferramenta | Tipo | Descrição |
@@ -253,12 +255,10 @@ Os resultados são salvos em `eval/agent_results.md` com métricas de conclusão
 
 Foram corrigidos quatro bugs que impediam o funcionamento correto do agente e do pipeline RAG:
 
-1. **`src/agent.py`** — Contador de passos (`step_count`) era incrementado antes da validação de confirmação humana, fazendo o agente atingir `AGENT_MAX_ITERATIONS` prematuramente e encerrar antes de concluir wishlists/relatórios. O incremento foi movido para depois de todas as validações. Veja `DOCUMENTACAO_AGENTE.md`.
+1. **`src/agent.py`** — Contador de passos (`step_count`) era incrementado antes da validação de confirmação humana, fazendo o agente atingir `AGENT_MAX_ITERATIONS` prematuramente e encerrar antes de concluir wishlists/relatórios. O incremento foi movido para depois de todas as validações.
 2. **`src/recommender.py`** — Filtros manuais da UI (preço máximo, plataforma) eram aplicados em `parsed_dict`, mas o retriever recebia `parsed` original sem os overrides, ignorando os filtros informados pelo usuário. Agora passa `parsed_dict` ao retriever.
 3. **`src/retriever.py`** — Mensagem de erro orientava `python src/indexer.py`, que falha por causa de imports do pacote `src`. Corrigido para `python -m src.indexer`.
 4. **`app.py`** — Botões Confirmar/Cancelar usavam `lambda` que retornava um generator sem iterá-lo, causando `ValueError: needed 6 outputs, returned 1` no Gradio. Foram criadas funções generator explícitas (`agente_confirmar_aprovado` / `agente_confirmar_recusado`).
-
-Detalhes completos: `DOCUMENTACAO_AGENTE.md`.
 
 ## Limitações e Próximos Passos
 
