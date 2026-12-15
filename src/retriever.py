@@ -86,7 +86,7 @@ def _search_with_where(
             except Exception:
                 continue
     if col is None:
-        raise RuntimeError(f"Coleção '{collection_name}' não encontrada. Execute o indexador primeiro: python src/indexer.py")
+        raise RuntimeError(f"Coleção '{collection_name}' não encontrada. Execute o indexador primeiro: python -m src.indexer")
 
     embed_model = col.metadata.get("embed_model") or (
         config.EMBED_MODEL_A if collection_name == COLLECTION_NOMIC else config.EMBED_MODEL_B

@@ -134,9 +134,9 @@ def recommend(
     retrieval_info = {}
 
     if use_rag:
-        # 2. Retriever
+        # 2. Retriever (usa parsed_dict para incluir override_filters da UI)
         t0 = time.time()
-        retrieval_info = retrieve_candidates(parsed, collection_name=collection_name, k=k_candidates)
+        retrieval_info = retrieve_candidates(parsed_dict, collection_name=collection_name, k=k_candidates)
         candidates = retrieval_info.get("candidates", [])
         timings["retriever"] = time.time() - t0
     else:
