@@ -2,7 +2,7 @@
 
 Recomendador de jogos da Steam a partir de pedidos em linguagem natural, utilizando LLMs e RAG (Retrieval-Augmented Generation) com busca semântica sobre dataset público da Steam.
 
-Projeto desenvolvido para a disciplina **TEIA (1ª Unidade) - IFPE**.
+Projeto desenvolvido para a disciplina **TEIA - IFPE**. A **1ª Unidade** construiu o recomendador RAG; a **2ª Unidade** o expande para um agente com ferramentas, memória, trajetória e confirmação humana.
 
 ## Objetivos do Projeto
 
@@ -29,6 +29,23 @@ flowchart TD
     Validator -->|9. Cards HTML + Painel Didático| User
 ```
 
+### Fluxo Agêntico (Unidade 2)
+
+```mermaid
+flowchart TD
+    User([Usuário / Aba "Agente (U2)"]) -->|Pedido| Agent[src/agent.py: laço ReAct]
+    Agent -->|JSON com pensamento + ação| LLM[LLM: decide próxima ação]
+    Agent --> Mem[(src/memory.py: janela + resumo + preferências)]
+    LLM -->|action| Tools[src/tools.py: ferramentas Pydantic]
+    Tools -->|leitura| Catalog[(Catálogo + ChromaDB)]
+    Tools -->|efeito| Confirm{Confirmação humana?}
+    Confirm -->|Aprovar| Storage[src/storage.py: wishlist/relatório]
+    Confirm -->|Recusar| Agent
+    Tools -->|observação| Agent
+    Agent -->|final_answer| User
+    Agent -.->|cada passo| Logs[(logs/agent/sessão.jsonl)]
+```
+
 ## Estrutura do Projeto
 
 ```text
@@ -41,7 +58,11 @@ TEIA/
 ├── data/
 │   ├── raw/               # CSV original do dataset (ignorado no git)
 │   ├── processed/         # games.parquet limpo e caches UMAP
-│   └── chroma/            # Banco vetorial ChromaDB (ignorado no git)
+│   ├── chroma/            # Banco vetorial ChromaDB (ignorado no git)
+│   ├── wishlists/         # Saídas do agente (.json/.md/.html) (ignorado no git)
+│   └── reports/           # Relatórios gerados pelo agente (ignorado no git)
+├── logs/
+│   └── agent/             # Trajetórias JSONL por sessão (ignorado no git)
 ├── src/
 │   ├── config.py          # Configurações centralizadas (.env)
 │   ├── data_prep.py       # Limpeza e preparação do dataset
@@ -53,11 +74,20 @@ TEIA/
 │   ├── recommender.py     # Pipeline RAG completo com validação
 │   ├── similar.py         # Jogos parecidos com X
 │   ├── viz.py             # Projeção UMAP 2D com Plotly
+│   ├── tools.py           # Ferramentas do agente (Pydantic) + execução
+│   ├── agent.py           # Laço ReAct, sessão, confirmação e trajetória
+│   ├── memory.py          # Janela deslizante + sumarização + preferências
+│   ├── storage.py         # Wishlists/relatórios com deep links e path safety
+│   ├── trajectory.py      # Log JSONL das trajetórias
 │   └── prompts/           # Prompts versionados (.txt)
+├── tests/
+│   └── test_agent_unit.py # Testes unitários do núcleo agêntico
 ├── eval/
 │   ├── queries.json       # Pedidos de teste com jogos esperados
 │   ├── evaluate.py        # Benchmark hit@5: Sem RAG vs RAG
-│   └── results.md         # Tabela de resultados
+│   ├── results.md         # Tabela de resultados
+│   ├── agent_scenarios.json  # Cenários do agente (U2)
+│   └── agent_evaluate.py     # Avaliação do agente (U2)
 ├── scripts/
 │   ├── download_dataset.py # Download do dataset
 │   ├── inspect_data.py     # Inspeção inicial do dataset
@@ -84,6 +114,7 @@ TEIA/
 - **Ollama** ([ollama.com](https://ollama.com)) instalado com os modelos:
 ```bash
 ollama pull qwen2.5:7b
+ollama pull qwen2.5:3b
 ollama pull nomic-embed-text
 ollama pull bge-m3
 ```
@@ -144,12 +175,69 @@ Os resultados serão salvos em `eval/results.md`.
 
 ## Funcionalidades da Interface
 
-A interface possui 4 abas principais:
+A interface possui 5 abas principais (a primeira pertence à Unidade 2):
 
-1. **Recomendar** - Digite seu pedido em linguagem natural, veja filtros extraídos, candidatos recuperados, métricas (tokens/tempo) e recomendações validadas com links para Steam. Suporte a modo com/sem RAG.
-2. **Parecidos com...** - Selecione um jogo e encontre os 8 mais similares vetorialmente.
-3. **Como Funciona** - Painel didático com tokenizador interativo, comparador de embeddings, teste de temperatura e explicações sobre os conceitos.
-4. **Mapa Vetorial 2D** - Visualização interativa UMAP com pontos coloridos por gênero, tooltips e possibilidade de visualizar agrupamentos semânticos.
+1. **Agente (U2)** - Agente com ferramentas, memória, trajetória e confirmação humana. Pede uma wishlist ou relatório e aprova/recusa a gravação antes de executar.
+2. **Recomendar** - Digite seu pedido em linguagem natural, veja filtros extraídos, candidatos recuperados, métricas (tokens/tempo) e recomendações validadas com links para Steam. Suporte a modo com/sem RAG.
+3. **Parecidos com...** - Selecione um jogo e encontre os 8 mais similares vetorialmente.
+4. **Como Funciona** - Painel didático com tokenizador interativo, comparador de embeddings, teste de temperatura e explicações sobre os conceitos.
+5. **Mapa Vetorial 2D** - Visualização interativa UMAP com pontos coloridos por gênero, tooltips e possibilidade de visualizar agrupamentos semânticos.
+
+## Expansão Agêntica (Unidade 2)
+
+Na Unidade 2 o recomendador RAG evolui para um **agente** que decide quais ferramentas usar, mantém memória da conversa, registra a trajetória e pede confirmação humana antes de qualquer ação com efeito colateral.
+
+### Ferramentas
+
+| Ferramenta | Tipo | Descrição |
+|---|---|---|
+| `buscar_jogos` | leitura | Busca semântica no ChromaDB com filtros (preço, plataforma, coop, multiplayer, ano). |
+| `detalhes_jogo` | leitura | Metadados completos de um `app_id`. |
+| `jogos_parecidos` | leitura | Vizinhos vetoriais de um jogo. |
+| `calcular_orcamento` | leitura | Soma preços e verifica se cabem no orçamento. |
+| `salvar_wishlist` | **efeito** | Gera `.json`, `.md` e `.html` com deep links da Steam em `data/wishlists/`. |
+| `gerar_relatorio` | **efeito** | Gera relatório em Markdown em `data/reports/`. |
+
+### Memória
+
+Janela deslizante (`AGENT_MEMORY_WINDOW`) + sumarização do histórico antigo (`AGENT_SUMMARY_TRIGGER_TOKENS`). Preferências (orçamento, plataforma, coop) ficam em um dicionário que nunca é resumido, garantindo consistência entre turnos.
+
+### Segurança
+
+- Ferramentas com efeito (`requires_confirmation=True`) **pausam** o laço e mostram um resumo + argumentos para aprovação humana.
+- Após execução, a ação é marcada e **não pode ser repetida** com os mesmos argumentos.
+- Nomes de arquivo são normalizados (slug) e confinados aos diretórios do projeto (proteção contra path traversal).
+- A recomendação só usa jogos recuperados/validados do catálogo local; `app_id`s inexistentes são bloqueados.
+
+### Trajetória
+
+Cada sessão grava `logs/agent/<session_id>.jsonl` com pensamento, ferramenta, argumentos, observação, status e duração. A aba **Agente (U2)** exibe a trajetória em uma tabela em tempo real.
+
+### Como usar
+
+Na aba **Agente (U2)**, exemplos de pedidos:
+
+- "Monte uma wishlist de até R$ 25 com jogos cooperativos relaxantes para PC."
+- "Gere um relatório com 3 jogos de estratégia por turnos baratos."
+- "Quais jogos de fazenda cabem em R$ 30? Não salve nada."
+
+Por padrão o agente usa `qwen2.5:3b` (`AGENT_MODEL`) para responder em poucos segundos em CPU; o modelo das demais abas continua configurável em `LLM_MODEL`.
+
+### Testes e avaliação do agente
+
+```bash
+# Testes unitários (sem LLM)
+python -m pytest tests -q
+
+# Validação dos cenários (sem LLM)
+python -m eval.agent_evaluate --dry-run
+
+# Avaliação real do agente (usa o LLM configurado)
+python -m eval.agent_evaluate --limit 1
+python -m eval.agent_evaluate
+```
+
+Os resultados são salvos em `eval/agent_results.md` com métricas de conclusão, uso de ferramentas, segurança da confirmação, alucinação e orçamento.
 
 ## Tecnologias Utilizadas
 
@@ -158,7 +246,19 @@ A interface possui 4 abas principais:
 - **Framework Web:** Gradio
 - **Visualização:** Plotly, UMAP
 - **Processamento:** pandas, numpy, scikit-learn
+- **Agente:** Pydantic (schemas das ferramentas) e laço ReAct próprio
 - **Tokenização:** tiktoken (cl100k_base)
+
+## Correções aplicadas
+
+Foram corrigidos quatro bugs que impediam o funcionamento correto do agente e do pipeline RAG:
+
+1. **`src/agent.py`** — Contador de passos (`step_count`) era incrementado antes da validação de confirmação humana, fazendo o agente atingir `AGENT_MAX_ITERATIONS` prematuramente e encerrar antes de concluir wishlists/relatórios. O incremento foi movido para depois de todas as validações. Veja `DOCUMENTACAO_AGENTE.md`.
+2. **`src/recommender.py`** — Filtros manuais da UI (preço máximo, plataforma) eram aplicados em `parsed_dict`, mas o retriever recebia `parsed` original sem os overrides, ignorando os filtros informados pelo usuário. Agora passa `parsed_dict` ao retriever.
+3. **`src/retriever.py`** — Mensagem de erro orientava `python src/indexer.py`, que falha por causa de imports do pacote `src`. Corrigido para `python -m src.indexer`.
+4. **`app.py`** — Botões Confirmar/Cancelar usavam `lambda` que retornava um generator sem iterá-lo, causando `ValueError: needed 6 outputs, returned 1` no Gradio. Foram criadas funções generator explícitas (`agente_confirmar_aprovado` / `agente_confirmar_recusado`).
+
+Detalhes completos: `DOCUMENTACAO_AGENTE.md`.
 
 ## Limitações e Próximos Passos
 
