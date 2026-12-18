@@ -34,7 +34,7 @@ SERVER_PORT: int = int(os.getenv("SERVER_PORT", "7860"))
 DATA_DIR: Path = ROOT_DIR / "data"
 RAW_DATA_DIR: Path = DATA_DIR / "raw"
 PROCESSED_DATA_DIR: Path = DATA_DIR / "processed"
-CHROMA_DIR: Path = DATA_DIR / "chroma"
+CHROMA_DIR: Path = Path(os.getenv("CHROMA_DIR") or DATA_DIR / "chroma")
 PROMPTS_DIR: Path = ROOT_DIR / "src" / "prompts"
 EVAL_DIR: Path = ROOT_DIR / "eval"
 
