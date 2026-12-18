@@ -78,6 +78,7 @@ TEIA/
 │   ├── agent.py           # Laço ReAct, sessão, confirmação e trajetória
 │   ├── memory.py          # Janela deslizante + sumarização + preferências
 │   ├── storage.py         # Wishlists/relatórios com deep links e path safety
+│   ├── wishlist.py        # Minha Wishlist: lista pessoal persistente, busca por nome e HTML
 │   ├── trajectory.py      # Log JSONL das trajetórias
 │   └── prompts/           # Prompts versionados (.txt)
 ├── tests/
@@ -139,6 +140,8 @@ pip install -r requirements.txt
 cp .env.example .env
 ```
 
+> **Windows com acento no caminho (ex.: `C:\Users\Vinícius\...`):** o ChromaDB não grava o índice vetorial em disco quando o caminho tem acento, e as coleções ficam ilegíveis depois da indexação. Defina no `.env` um diretório sem acento, por exemplo `CHROMA_DIR=C:/Users/Public/teia_chroma`, **antes** de rodar `python -m src.indexer`.
+
 > **Importante:** todas as etapas abaixo pressupõem o venv ativo (o prompt deve mostrar `(.venv)`). Sem ele, o Python global não encontrará as dependências (chromadb, gradio, etc.).
 
 ### 3. Preparação dos Dados e Indexação
@@ -175,13 +178,14 @@ Os resultados serão salvos em `eval/results.md`.
 
 ## Funcionalidades da Interface
 
-A interface possui 5 abas principais (a primeira pertence à Unidade 2):
+A interface possui 6 abas principais (a primeira pertence à Unidade 2):
 
 1. **Agente (U2)** - Agente com ferramentas, memória, trajetória e confirmação humana. Pede uma wishlist ou relatório e aprova/recusa a gravação antes de executar.
-2. **Recomendar** - Digite seu pedido em linguagem natural, veja filtros extraídos, candidatos recuperados, métricas (tokens/tempo) e recomendações validadas com links para Steam. Suporte a modo com/sem RAG.
-3. **Parecidos com...** - Selecione um jogo e encontre os 8 mais similares vetorialmente.
-4. **Como Funciona** - Painel didático com tokenizador interativo, comparador de embeddings, teste de temperatura e explicações sobre os conceitos.
-5. **Mapa Vetorial 2D** - Visualização interativa UMAP com pontos coloridos por gênero, tooltips e possibilidade de visualizar agrupamentos semânticos.
+2. **Recomendar** - Digite seu pedido em linguagem natural, veja filtros extraídos, candidatos recuperados, métricas (tokens/tempo) e recomendações validadas com links para Steam. Suporte a modo com/sem RAG. Abaixo dos cards, um seletor guarda o jogo escolhido na wishlist.
+3. **Minha Wishlist** - Sua lista pessoal e persistente (`data/wishlists/minha_wishlist.json`): cada jogo com preço, tags e link direto para a página na Steam. Dá para remover jogos, adicionar manualmente pela busca por nome, ou pedir ao agente ("coloque tal jogo na minha wishlist").
+4. **Parecidos com...** - Selecione um jogo e encontre os 8 mais similares vetorialmente.
+5. **Como Funciona** - Painel didático com tokenizador interativo, comparador de embeddings, teste de temperatura e explicações sobre os conceitos.
+6. **Mapa Vetorial 2D** - Visualização interativa UMAP com pontos coloridos por gênero, tooltips e possibilidade de visualizar agrupamentos semânticos.
 
 ## Expansão Agêntica (Unidade 2)
 
@@ -199,6 +203,11 @@ Documentação completa da implementação, mapeada aos requisitos da unidade: `
 | `calcular_orcamento` | leitura | Soma preços e verifica se cabem no orçamento. |
 | `salvar_wishlist` | **efeito** | Gera `.json`, `.md` e `.html` com deep links da Steam em `data/wishlists/`. |
 | `gerar_relatorio` | **efeito** | Gera relatório em Markdown em `data/reports/`. |
+| `adicionar_wishlist` | lista pessoal | Adiciona um jogo (pelo **nome**) à Minha Wishlist. Sem confirmação; se o nome for ambíguo, o agente pergunta qual. |
+| `remover_wishlist` | lista pessoal | Remove um jogo (pelo nome) da Minha Wishlist. Sem confirmação. |
+| `listar_wishlist` | leitura | Lista os jogos da Minha Wishlist com preço e link da Steam. |
+
+`salvar_wishlist` **exporta** uma wishlist nova em arquivos (com confirmação); `adicionar_wishlist`/`remover_wishlist` mexem na **lista pessoal permanente** e não pedem confirmação, porque o usuário digita o jogo e a ação é reversível.
 
 ### Memória
 
@@ -222,6 +231,7 @@ Na aba **Agente (U2)**, exemplos de pedidos:
 - "Monte uma wishlist de até R$ 25 com jogos cooperativos relaxantes para PC."
 - "Gere um relatório com 3 jogos de estratégia por turnos baratos."
 - "Quais jogos de fazenda cabem em R$ 30? Não salve nada."
+- "Coloque Stardew Valley na minha wishlist." / "Tire Stardew Valley da minha wishlist." / "O que tem na minha wishlist?"
 
 Por padrão o agente usa `qwen2.5:3b` (`AGENT_MODEL`) para responder em poucos segundos em CPU; o modelo das demais abas continua configurável em `LLM_MODEL`.
 

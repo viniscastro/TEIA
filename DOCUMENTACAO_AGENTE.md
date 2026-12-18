@@ -32,8 +32,9 @@ flowchart TD
 | `src/memory.py` | Memória de curto prazo: janela deslizante, sumarização e preferências |
 | `src/trajectory.py` | Registro da trajetória em arquivo JSONL |
 | `src/storage.py` | Gravação segura de wishlist/relatório com deep links da Steam |
+| `src/wishlist.py` | Minha Wishlist: lista pessoal persistente (JSON atômico), resolução de nome para jogo, busca no catálogo e HTML |
 | `src/prompts/agent_system.txt` | System prompt que orienta o agente e declara as ferramentas |
-| `app.py` | Aba "Agente (U2)" na interface Gradio |
+| `app.py` | Abas "Agente (U2)", "Recomendar" e "Minha Wishlist" na interface Gradio |
 
 ## Laço ReAct
 
@@ -61,8 +62,11 @@ As ferramentas são declaradas em `src/tools.py` com schemas Pydantic e um `Tool
 | `calcular_orcamento` | leitura | `CalcularOrcamentoArgs` | Soma preços e verifica se cabem no orçamento. |
 | `salvar_wishlist` | **efeito** | `SalvarWishlistArgs` | Grava `.json`, `.md` e `.html` com deep links da Steam em `data/wishlists/`. |
 | `gerar_relatorio` | **efeito** | `GerarRelatorioArgs` | Gera relatório em Markdown em `data/reports/`. |
+| `adicionar_wishlist` | lista pessoal | `AdicionarWishlistArgs` | Adiciona um jogo, dito pelo **nome**, à Minha Wishlist. O código resolve o `app_id` (os jogos que o agente acabou de mostrar desempatam); se o nome for ambíguo devolve candidatos em vez de escolher. |
+| `remover_wishlist` | lista pessoal | `RemoverWishlistArgs` | Remove da Minha Wishlist; a busca considera só jogos que já estão na lista. |
+| `listar_wishlist` | leitura | `ListarWishlistArgs` | Lista a Minha Wishlist com preço e link da Steam. |
 
-O requisito pede **no mínimo três ferramentas, pelo menos uma que age** (grava/cria arquivo). Aqui há **seis**, sendo **duas com efeito** (`salvar_wishlist` e `gerar_relatorio`).
+O requisito pede **no mínimo três ferramentas, pelo menos uma que age** (grava/cria arquivo). Aqui há **nove**: **duas com efeito e confirmação humana** (`salvar_wishlist` e `gerar_relatorio`, que exportam arquivos) e **três da lista pessoal** (`adicionar_wishlist`, `remover_wishlist`, `listar_wishlist`). As duas que alteram a lista pessoal **não pedem confirmação**: o usuário nomeia o jogo no próprio pedido e a ação é reversível (basta remover). Elas ficam fora da trava de chamadas repetidas, porque "adicionar, remover e adicionar de novo" é um uso legítimo.
 
 ## Memória
 
