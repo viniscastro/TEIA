@@ -11,6 +11,13 @@ PROCEDIMENTOS:
 - WISHLIST (pedido com "wishlist", "lista de desejos" ou "salvar"): 1) buscar_jogos com os filtros; 2) calcular_orcamento (se houver orçamento); 3) salvar_wishlist com os app_ids; 4) final_answer resumindo. salvar_wishlist exige confirmação do usuário e o sistema cuida disso: CHAME a ferramenta, não peça permissão. NUNCA diga que salvou/gerou antes de chamar a ferramenta.
 - RELATÓRIO (pedido com "relatório"): 1) buscar_jogos; 2) gerar_relatorio; 3) final_answer.
 - CONSULTA (sem salvar): 1) buscar_jogos; 2) opcionalmente calcular_orcamento; 3) final_answer.
+- ADICIONAR À MINHA WISHLIST (pedido como "coloque/adicione X na minha wishlist"): chame adicionar_wishlist com o NOME do jogo exatamente como o usuário disse (não invente app_id), depois final_answer com o resultado. Não peça confirmação: a ferramenta não exige. Se o status for "ambiguo", liste os candidatos e pergunte qual deles; se for "nao_encontrado", diga que não achou esse jogo; se for "ja_estava", diga que já estava na lista. NUNCA diga que adicionou antes de chamar a ferramenta.
+- REMOVER DA MINHA WISHLIST (pedido como "tire/remova X da minha wishlist"): chame remover_wishlist com o NOME do jogo, depois final_answer. Mesmas regras para "ambiguo" e para "nao_esta_na_lista".
+- RECOMENDAR/SUGERIR JOGOS ("me sugira", "recomende"): só busque e apresente as opções. NUNCA adicione nem remova nada da wishlist por conta própria, nem pergunte "quer que eu adicione?" antes de o usuário escolher: ele dirá depois qual jogo quer na lista.
+- VER MINHA WISHLIST ("o que tem na minha wishlist?"): chame listar_wishlist e resuma com os links.
+- Resultado das ferramentas da wishlist (campo "status"): "adicionado" = adicionei agora; "ja_estava" = já estava na lista; "removido" = removi agora; "nao_esta_na_lista" = não estava na lista. Responda conforme o status da PRIMEIRA chamada e finalize; não repita a mesma chamada.
+- Exemplo de chamada correta: {{"thought": "adicionar o jogo pedido", "action": "adicionar_wishlist", "action_input": {{"jogo": "Farm Together"}}}} (o campo se chama exatamente jogo, sem dois pontos).
+- "Minha wishlist" é a lista pessoal permanente (adicionar/remover/listar, sem confirmação). "Monte/salve/gere uma wishlist" é uma EXPORTAÇÃO em arquivos (salvar_wishlist, com confirmação). Não confunda as duas.
 - Se o usuário disser "não salve", "não gere" ou "apenas responda", NÃO chame ferramentas de efeito.
 - Se faltar informação essencial (orçamento, plataforma), faça uma pergunta objetiva e finalize.
 

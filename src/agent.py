@@ -17,6 +17,7 @@ from src import tools as toolmod
 from src.llm import chat
 from src.memory import ConversationMemory
 from src.tools import ToolResult
+from src.wishlist import normalize
 from src.trajectory import TrajectoryLogger
 
 _PROMPT_CACHE: Optional[str] = None
@@ -40,6 +41,15 @@ class AgentSession:
     executed_effects: set = field(default_factory=set)
     executed_calls: set = field(default_factory=set)
     successful_searches: int = 0
+    # Chave da última chamada executada na mensagem atual (trava de repetição das ferramentas de wishlist).
+    last_call_key: Optional[str] = None
+    # Pedido de wishlist da mensagem atual ("add" | "remove" | "view" | None) e o que as ferramentas
+    # da lista devolveram nesta mensagem (a resposta final é montada a partir deles).
+    wishlist_intent: Optional[str] = None
+    wishlist_events: List[Dict[str, Any]] = field(default_factory=list)
+    # Jogos que o agente mostrou nesta sessão (mais novos primeiro); servem de dica
+    # para resolver "coloque <nome> na minha wishlist".
+    recent_games: List[Dict[str, Any]] = field(default_factory=list)
     step_count: int = 0
     finished: bool = False
 
@@ -187,9 +197,131 @@ _EFFECT_NEGATIONS = (
 )
 
 
+_WISHLIST_WORDS = re.compile(r"\b(wishlist|lista de desejos)\b")
+_WISHLIST_EDIT_VERBS = re.compile(
+    r"\b(coloque|coloca|adicione|adiciona|ponha|poe|bote|inclua|inclui|guarde|guarda"
+    r"|tire|tira|remova|remove|retire|retira|exclua|exclui|apague|apaga)\b"
+)
+_EXPORT_VERBS = re.compile(r"\b(monte|monta|montar|crie|cria|criar|gere|gera|gerar|salve|salva|salvar)\b")
+
+
+_WISHLIST_VIEW_CUES = re.compile(
+    r"\b(mostre|mostra|liste|exiba|exibe|veja|ver|quais|o que tem|o que ha|tem na|tenho na)\b"
+)
+
+
+def _is_wishlist_view(text: str) -> bool:
+    """True para perguntas sobre o conteúdo da lista pessoal ("o que tem na minha wishlist?")."""
+    norm = normalize(text)
+    return bool(
+        _WISHLIST_WORDS.search(norm)
+        and _WISHLIST_VIEW_CUES.search(norm)
+        and not _EXPORT_VERBS.search(norm)
+    )
+
+
+def _is_wishlist_edit(text: str) -> bool:
+    """True para pedidos de adicionar/remover jogo da lista pessoal (sem exportar arquivos)."""
+    norm = normalize(text)
+    return bool(
+        _WISHLIST_WORDS.search(norm)
+        and _WISHLIST_EDIT_VERBS.search(norm)
+        and not _EXPORT_VERBS.search(norm)
+    )
+
+
+_REMOVE_VERBS = re.compile(r"\b(tire|tira|remova|remove|retire|retira|exclua|exclui|apague|apaga)\b")
+_ADD_VERBS = re.compile(r"\b(coloque|coloca|adicione|adiciona|ponha|poe|bote|inclua|inclui|guarde|guarda)\b")
+_INTENT_TOOLS = {
+    "add": {"adicionar_wishlist", "listar_wishlist"},
+    "remove": {"remover_wishlist", "listar_wishlist"},
+    "view": {"listar_wishlist"},
+    "both": {"adicionar_wishlist", "remover_wishlist", "listar_wishlist"},
+}
+_INTENT_REQUIRED_TOOL = {"add": "adicionar_wishlist", "remove": "remover_wishlist", "view": "listar_wishlist"}
+_INTENT_VERB = {"add": "adicionar", "remove": "remover", "view": "só consultar", "both": "adicionar e remover"}
+
+
+def _wishlist_intent(text: str) -> Optional[str]:
+    """Classifica o pedido da mensagem: add, remove, view ou None (sem pedido claro de wishlist pessoal)."""
+    if _is_wishlist_view(text):
+        return "view"
+    if _is_wishlist_edit(text):
+        norm = normalize(text)
+        adds, removes = bool(_ADD_VERBS.search(norm)), bool(_REMOVE_VERBS.search(norm))
+        if adds and not removes:
+            return "add"
+        if removes and not adds:
+            return "remove"
+        if adds and removes:
+            return "both"
+    return None
+
+
+_WEAK_STATUSES = {"ja_estava", "nao_esta_na_lista"}
+
+
+def _wishlist_summary(events: List[Dict[str, Any]]) -> str:
+    """Resposta final montada pelo código a partir do que as ferramentas da wishlist devolveram."""
+    lines: List[str] = []
+    strong_seen = set()
+    last_listing: Optional[Dict[str, Any]] = None
+    for event in events:
+        tool, data = event["tool"], event.get("data") or {}
+        if tool == "listar_wishlist":
+            last_listing = data
+            continue
+        status = data.get("status")
+        game = data.get("jogo") or {}
+        key = (tool, game.get("app_id"))
+        if status in _WEAK_STATUSES and key in strong_seen:
+            continue  # repetição que só devolve o estado atual, depois do resultado que importa
+        if status in ("adicionado", "removido"):
+            strong_seen.add(key)
+        name, url, query = game.get("name", ""), game.get("steam_url", ""), data.get("consulta", "")
+        if status == "adicionado":
+            lines.append(f"Adicionei **{name}** à sua wishlist: {url}")
+        elif status == "ja_estava":
+            lines.append(f"**{name}** já estava na sua wishlist: {url}")
+        elif status == "removido":
+            lines.append(f"Removi **{name}** da sua wishlist.")
+        elif status == "nao_esta_na_lista":
+            lines.append(f"“{query}” não estava na sua wishlist, então não removi nada.")
+        elif status == "nao_encontrado":
+            lines.append(f"Não encontrei “{query}” no catálogo. Confira o nome e tente de novo.")
+        elif status == "ambiguo":
+            names = "; ".join(c.get("name", "") for c in data.get("candidatos", []))
+            lines.append(f"Encontrei mais de um jogo com esse nome. Qual deles você quer? {names}")
+    if last_listing is not None:
+        games = last_listing.get("jogos", [])
+        if not games:
+            lines.append("Sua wishlist está vazia.")
+        else:
+            total = len(games)
+            lines.append(f"Sua wishlist tem {total} jogo" + ("" if total == 1 else "s") + ":")
+            lines += [f"- [{g.get('name', '')}]({g.get('steam_url', '')}) — ${float(g.get('price') or 0.0):.2f}" for g in games]
+    return "\n".join(lines)
+
+
+def _finish_with_wishlist_summary(session: AgentSession) -> "AgentRunResult":
+    answer = _wishlist_summary(session.wishlist_events)
+    session.finished = True
+    session.memory.add_assistant(answer)
+    _record(session, "", "final_answer", "", answer[:300], "ok", 0.0)
+    return AgentRunResult("final", answer, None, session)
+
+
+def _remember_games(session: AgentSession, games: List[Dict[str, Any]]) -> None:
+    seen = {str(game.get("app_id")) for game in games}
+    older = [g for g in session.recent_games if str(g.get("app_id")) not in seen]
+    session.recent_games = (list(games) + older)[:30]
+
+
 def _required_effect(text: str) -> Optional[str]:
     low = (text or "").lower()
     if any(negation in low for negation in _EFFECT_NEGATIONS):
+        return None
+    if _is_wishlist_edit(text) or _is_wishlist_view(text):
         return None
     if "relat" in low:
         return "gerar_relatorio"
@@ -240,6 +372,10 @@ def _loop(session: AgentSession) -> AgentRunResult:
 
         if decision["type"] == "final":
             answer = decision["text"].strip()
+            if session.wishlist_events:
+                summary = _wishlist_summary(session.wishlist_events)
+                # Pedido composto (buscou e mexeu na lista): mantém o texto do modelo, com o resultado real primeiro.
+                answer = f"{summary}\n\n{answer}" if (session.successful_searches and answer) else summary
             session.finished = True
             memory.add_assistant(answer)
             _record(session, (obj or {}).get("thought", ""), "final_answer", "", answer[:300], "ok", 0.0)
@@ -264,14 +400,41 @@ def _loop(session: AgentSession) -> AgentRunResult:
             _record(session, decision.get("thought", ""), name, decision.get("input"), observation, "error")
             continue
 
+        if name in toolmod.STATEFUL_TOOLS:
+            # Sem pedido explícito de mexer na lista (ex.: "me sugira um jogo"), só consultar é permitido.
+            allowed = _INTENT_TOOLS.get(session.wishlist_intent or "", _INTENT_TOOLS["view"])
+            if name not in allowed:
+                session.step_count += 1
+                verb = _INTENT_VERB.get(session.wishlist_intent or "", "apenas consultar")
+                observation = (
+                    f"O usuário não pediu para alterar a wishlist nesta mensagem (pedido: {verb}). "
+                    f"NÃO use '{name}': só adicione ou remova quando ele pedir, e só o jogo que ele nomear. "
+                    "Finalize com final_answer."
+                )
+                memory.add_observation(observation)
+                _record(session, decision.get("thought", ""), name, args_obj.model_dump(), observation, "bloqueada")
+                if session.wishlist_events:
+                    return _finish_with_wishlist_summary(session)
+                continue
+
         call_key = _effect_key(name, args_obj.model_dump())
-        if call_key in session.executed_calls:
+        if name in toolmod.STATEFUL_TOOLS:
+            # O estado da lista muda entre as chamadas: só a repetição idêntica e imediata é loop do modelo.
+            is_duplicate = call_key == session.last_call_key
+        else:
+            is_duplicate = call_key in session.executed_calls
+        if is_duplicate:
             observation = (
                 f"A ferramenta '{name}' com esses argumentos JÁ foi executada com sucesso. "
                 "Use o resultado anterior e avance; não a repita."
             )
             memory.add_observation(observation)
             _record(session, decision.get("thought", ""), name, args_obj.model_dump(), observation, "duplicada")
+            if name in toolmod.STATEFUL_TOOLS:
+                # O modelo repetiu a chamada: encerra a vez com o que as ferramentas realmente fizeram.
+                session.step_count += 1
+                if session.wishlist_events:
+                    return _finish_with_wishlist_summary(session)
             continue
         if name == "buscar_jogos" and session.successful_searches >= 2:
             observation = (
@@ -302,12 +465,17 @@ def _loop(session: AgentSession) -> AgentRunResult:
             return AgentRunResult("confirmation", "", session.pending, session)
 
         started = time.time()
-        result = toolmod.execute(spec, args_obj)
+        result = toolmod.execute(spec, args_obj, context={"recent_games": session.recent_games})
         duration = time.time() - started
         if result.ok:
             session.executed_calls.add(call_key)
+            session.last_call_key = call_key
+            if name in toolmod.STATEFUL_TOOLS:
+                session.wishlist_events.append({"tool": name, "data": result.data})
             if name == "buscar_jogos":
                 session.successful_searches += 1
+            if name in ("buscar_jogos", "jogos_parecidos"):
+                _remember_games(session, list((result.data or {}).get("jogos", [])))
         observation = _observation_text(name, result)
         memory.add_observation(observation)
         _update_preferences(session, name, args_obj)
@@ -342,8 +510,19 @@ def start_agent(session: AgentSession, user_message: str) -> AgentRunResult:
     session.finished = False
     session.step_count = 0
     session.successful_searches = 0
+    session.last_call_key = None
+    session.wishlist_events = []
+    session.wishlist_intent = _wishlist_intent(user_message)
     session.memory.add_user(user_message)
     result = _loop(session)
+
+    needed = _INTENT_REQUIRED_TOOL.get(session.wishlist_intent or "")
+    if result.status == "final" and needed and not session.wishlist_events and not session.pending:
+        session.memory.add_observation(
+            f"O usuário pediu uma ação na wishlist, mas você ainda não chamou '{needed}'. "
+            "Chame a ferramenta agora (passe o nome do jogo) antes de responder."
+        )
+        result = _loop(session)
 
     required = _required_effect(user_message)
     if result.status == "final" and required and not session.pending:
