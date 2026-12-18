@@ -13,6 +13,8 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 from src import config
+from src import tools as toolmod
+from src import wishlist
 from src.indexer import COLLECTION_BGE, COLLECTION_NOMIC
 from src.llm import chat, embed
 from src.recommender import recommend
@@ -49,7 +51,7 @@ def recomendar(
     usar_rag,
 ):
     if not query or not query.strip():
-        return "<p>Digite um pedido para receber recomendações.</p>", "", "", "", ""
+        return "<p>Digite um pedido para receber recomendações.</p>", "", "", "", "", gr.update(choices=[], value=None)
 
     # Mapear escolha de modelo
     if embed_model_choice == "A - nomic-embed-text":
@@ -75,7 +77,7 @@ def recomendar(
             override_filters=override_filters or None,
         )
     except Exception as e:
-        return f"<p>Erro: {e}</p>", "", "", "", ""
+        return f"<p>Erro: {e}</p>", "", "", "", "", gr.update(choices=[], value=None)
 
     # Montar cards HTML
     cards_html = "<div style='display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px;'>"
@@ -125,7 +127,11 @@ def recomendar(
     metricas += f"Total: {res['timings'].get('total', 0):.3f}s\n"
     metricas += f"Modo RAG: {res['use_rag']} | Coleção: {res['collection_name']}"
 
-    return cards_html, filtros_json, candidatos_txt, metricas, ""
+    rec_choices = [
+        (f"{r.get('name', 'Nome não disponível')} (${float(r.get('price') or 0.0):.2f})", str(r["app_id"]))
+        for r in res["recommendations"]
+    ]
+    return cards_html, filtros_json, candidatos_txt, metricas, "", gr.update(choices=rec_choices, value=None)
 
 
 def buscar_similares(jogo_selecionado, embed_model_choice_sim):
@@ -228,6 +234,61 @@ def testar_temperatura(query):
         return r1, r2
     except Exception as e:
         return f"Erro: {e}", f"Erro: {e}"
+
+
+# ---- Wishlist pessoal (handlers finos: a lógica fica em src/wishlist.py e src/tools.py)
+
+def wishlist_refresh():
+    items = wishlist.load()
+    return wishlist.render_html(items), gr.update(choices=wishlist.choices_for(items), value=None)
+
+
+def wishlist_buscar(texto):
+    games = wishlist.search_catalog(texto or "", toolmod._catalog(), limit=10)
+    choices = [
+        (f"{g.get('name', '')} (${float(g.get('price') or 0.0):.2f})", str(g["app_id"])) for g in games
+    ]
+    return gr.update(choices=choices, value=None)
+
+
+def _adicionar_por_id(app_id):
+    if not app_id:
+        return "Escolha um jogo primeiro."
+    try:
+        games, _missing = toolmod._resolve_games([app_id])
+        if not games:
+            return "Jogo não encontrado no catálogo."
+        outcome = wishlist.add(games[0])
+    except Exception as e:
+        return f"Erro ao adicionar: {e}"
+    if outcome == "added":
+        return f"Adicionado à wishlist: **{games[0]['name']}**"
+    return f"Já estava na wishlist: **{games[0]['name']}**"
+
+
+def recomendacao_adicionar(app_id):
+    return _adicionar_por_id(app_id)
+
+
+def wishlist_adicionar(app_id):
+    status = _adicionar_por_id(app_id)
+    html_out, dropdown = wishlist_refresh()
+    return status, html_out, dropdown
+
+
+def wishlist_remover(app_id):
+    if not app_id:
+        return "Escolha um jogo da lista para remover.", *wishlist_refresh()
+    try:
+        item = next((i for i in wishlist.load() if i.get("app_id") == str(app_id)), None)
+        removed = wishlist.remove(app_id)
+    except Exception as e:
+        return f"Erro ao remover: {e}", *wishlist_refresh()
+    if removed:
+        status = f"Removido da wishlist: **{(item or {}).get('name', app_id)}**"
+    else:
+        status = "Esse jogo já não estava na wishlist."
+    return status, *wishlist_refresh()
 
 
 def agente_enviar(mensagem, historico, sessao):
@@ -345,7 +406,7 @@ with gr.Blocks(title="GameFinder RAG") as demo:
             with gr.Row():
                 msg_input = gr.Textbox(
                     label="Mensagem",
-                    placeholder="Ex: Monte uma wishlist de até R$ 60 com jogos cooperativos relaxantes para PC",
+                    placeholder="Ex: Monte uma wishlist de até R$ 60... ou: coloque Stardew Valley na minha wishlist",
                     scale=4,
                 )
                 btn_enviar = gr.Button("Enviar", variant="primary", scale=1)
@@ -371,22 +432,22 @@ with gr.Blocks(title="GameFinder RAG") as demo:
                 pending_box,
                 confirm_group,
             ]
-            btn_enviar.click(
+            ev_enviar = btn_enviar.click(
                 agente_enviar,
                 inputs=[msg_input, chatbot, sessao_state],
                 outputs=outputs_agente,
             ).then(lambda: "", outputs=[msg_input])
-            msg_input.submit(
+            ev_submit = msg_input.submit(
                 agente_enviar,
                 inputs=[msg_input, chatbot, sessao_state],
                 outputs=outputs_agente,
             ).then(lambda: "", outputs=[msg_input])
-            btn_confirmar.click(
+            ev_confirmar = btn_confirmar.click(
                 agente_confirmar_aprovado,
                 inputs=[chatbot, sessao_state],
                 outputs=outputs_agente,
             )
-            btn_cancelar.click(
+            ev_cancelar = btn_cancelar.click(
                 agente_confirmar_recusado,
                 inputs=[chatbot, sessao_state],
                 outputs=outputs_agente,
@@ -413,6 +474,12 @@ with gr.Blocks(title="GameFinder RAG") as demo:
                     metricas_out = gr.Textbox(label="Métricas", lines=6, interactive=False)
 
             cards_out = gr.HTML(label="Recomendações")
+            with gr.Row():
+                rec_dropdown = gr.Dropdown(
+                    choices=[], value=None, label="Jogos recomendados — escolha um para guardar", scale=3
+                )
+                btn_rec_add = gr.Button("Adicionar à wishlist", variant="secondary", scale=1)
+            rec_status = gr.Markdown()
             
             with gr.Accordion("Por baixo dos panos", open=False):
                 with gr.Row():
@@ -423,8 +490,35 @@ with gr.Blocks(title="GameFinder RAG") as demo:
             btn_recomendar.click(
                 recomendar,
                 inputs=[query_input, preco_slider, plataforma_dd, embed_choice, temp_slider, usar_rag_cb],
-                outputs=[cards_out, filtros_out, candidatos_out, metricas_out, debug_out],
+                outputs=[cards_out, filtros_out, candidatos_out, metricas_out, debug_out, rec_dropdown],
             )
+            ev_rec_add = btn_rec_add.click(recomendacao_adicionar, inputs=[rec_dropdown], outputs=[rec_status])
+
+        # ABA: Minha Wishlist
+        with gr.Tab("Minha Wishlist") as tab_wishlist:
+            gr.Markdown("## Minha Wishlist")
+            gr.Markdown(
+                "Jogos que você guardou, com link direto para a página na Steam. "
+                "Você também pode pedir ao agente: *coloque tal jogo na minha wishlist* / *tire tal jogo da minha wishlist*."
+            )
+            wl_html = gr.HTML()
+            wl_status = gr.Markdown()
+            with gr.Row():
+                with gr.Column():
+                    gr.Markdown("### Remover")
+                    wl_remove_dd = gr.Dropdown(choices=[], value=None, label="Jogo da wishlist")
+                    btn_wl_remove = gr.Button("Remover da wishlist", variant="secondary")
+                with gr.Column():
+                    gr.Markdown("### Adicionar manualmente")
+                    wl_search_box = gr.Textbox(label="Buscar jogo por nome", placeholder="Ex: stardew valley")
+                    wl_search_dd = gr.Dropdown(choices=[], value=None, label="Resultados da busca")
+                    btn_wl_add = gr.Button("Adicionar à wishlist", variant="primary")
+            wl_outputs = [wl_html, wl_remove_dd]
+            tab_wishlist.select(wishlist_refresh, inputs=[], outputs=wl_outputs)
+            btn_wl_remove.click(wishlist_remover, inputs=[wl_remove_dd], outputs=[wl_status, *wl_outputs])
+            btn_wl_add.click(wishlist_adicionar, inputs=[wl_search_dd], outputs=[wl_status, *wl_outputs])
+            wl_search_box.change(wishlist_buscar, inputs=[wl_search_box], outputs=[wl_search_dd])
+            wl_search_box.submit(wishlist_buscar, inputs=[wl_search_box], outputs=[wl_search_dd])
 
         # ABA 2: Parecidos com...
         with gr.Tab("Parecidos com..."):
@@ -522,6 +616,11 @@ with gr.Blocks(title="GameFinder RAG") as demo:
             except Exception as e:
                 plot_out = gr.Markdown(f"*Erro ao carregar mapa: {e}*")
             plot_out
+
+    # A wishlist se atualiza ao abrir a página e depois de cada ação que pode mexer nela
+    demo.load(wishlist_refresh, inputs=[], outputs=wl_outputs)
+    for _evento in (ev_enviar, ev_submit, ev_confirmar, ev_cancelar, ev_rec_add):
+        _evento.then(wishlist_refresh, inputs=[], outputs=wl_outputs)
 
 # Lançar app
 if __name__ == "__main__":
