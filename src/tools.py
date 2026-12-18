@@ -1,17 +1,20 @@
 """Ferramentas do agente com schema Pydantic e validação de argumentos.
 
-Todas as ferramentas leem o catálogo local (games.parquet). Apenas
-`salvar_wishlist` e `gerar_relatorio` têm efeito (gravam arquivos) e exigem
-confirmação humana antes da execução.
+Todas as ferramentas leem o catálogo local (games.parquet). `salvar_wishlist` e
+`gerar_relatorio` têm efeito (gravam arquivos de exportação) e exigem confirmação
+humana antes da execução. `adicionar_wishlist`, `remover_wishlist` e
+`listar_wishlist` mexem na lista pessoal (`src/wishlist.py`) sem confirmação: o
+usuário pediu a ação explicitamente e ela é reversível pela própria ferramenta.
 """
 
 import json
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple, Type
 
-from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 from src import config
+from src import wishlist as wishlist_store
 from src.storage import steam_url, write_report, write_wishlist
 
 _CATALOG: Optional[Dict[str, Dict[str, Any]]] = None
@@ -29,8 +32,10 @@ class ToolSpec:
     name: str
     description: str
     args_model: Type[BaseModel]
-    func: Callable[[BaseModel], ToolResult]
+    func: Callable[..., ToolResult]
     requires_confirmation: bool = False
+    # Se True, `func(args, context)` recebe o contexto da sessão (ex.: jogos recentes).
+    uses_context: bool = False
 
 
 def _catalog() -> Dict[str, Dict[str, Any]]:
@@ -179,6 +184,46 @@ class GerarRelatorioArgs(BaseModel):
     resumo: str = Field(..., min_length=1, max_length=2000, description="Resumo e justificativas.")
 
 
+_JOGO_ALIASES = ("nome", "name", "game", "titulo", "title", "app_id", "id")
+
+
+class _JogoArgs(BaseModel):
+    """Base dos argumentos das ferramentas de wishlist.
+
+    Modelos pequenos erram o nome do campo com frequência; aceitamos apelidos comuns
+    ("nome", "app_id"...) e um número no lugar do texto.
+    """
+
+    jogo: str = Field(..., min_length=1, max_length=120, description="Nome do jogo (ou app_id).")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _accept_aliases(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        data = dict(data)
+        if data.get("jogo") in (None, "", False):
+            for alias in _JOGO_ALIASES:
+                if data.get(alias) not in (None, "", False):
+                    data["jogo"] = data[alias]
+                    break
+        if isinstance(data.get("jogo"), (int, float)) and not isinstance(data.get("jogo"), bool):
+            data["jogo"] = str(int(data["jogo"]))
+        return data
+
+
+class AdicionarWishlistArgs(_JogoArgs):
+    """Argumentos para adicionar um jogo à wishlist pessoal."""
+
+
+class RemoverWishlistArgs(_JogoArgs):
+    """Argumentos para remover um jogo da wishlist pessoal."""
+
+
+class ListarWishlistArgs(BaseModel):
+    """Listar a wishlist pessoal não precisa de argumentos."""
+
+
 def _tool_buscar_jogos(args: BuscarJogosArgs) -> ToolResult:
     from src.indexer import COLLECTION_NOMIC
     from src.retriever import retrieve_candidates
@@ -290,6 +335,62 @@ def _tool_salvar_wishlist(args: SalvarWishlistArgs) -> ToolResult:
     return ToolResult(ok=True, data=output)
 
 
+def _wishlist_brief(game: Dict[str, Any]) -> Dict[str, Any]:
+    app_id = str(game.get("app_id", ""))
+    return {
+        "app_id": app_id,
+        "name": str(game.get("name") or ""),
+        "price": _to_float(game.get("price")),
+        "steam_url": steam_url(app_id),
+    }
+
+
+def _tool_adicionar_wishlist(args: AdicionarWishlistArgs, context: Dict[str, Any]) -> ToolResult:
+    resolution = wishlist_store.resolve_game(args.jogo, _catalog(), hints=context.get("recent_games"))
+    if resolution.status == "ambiguous":
+        return ToolResult(ok=True, data={"status": "ambiguo", "candidatos": resolution.candidates})
+    if resolution.status == "not_found":
+        return ToolResult(ok=True, data={"status": "nao_encontrado", "consulta": args.jogo})
+    games, _missing = _resolve_games([resolution.game["app_id"]])
+    if not games:
+        return ToolResult(ok=True, data={"status": "nao_encontrado", "consulta": args.jogo})
+    outcome = wishlist_store.add(games[0])
+    return ToolResult(
+        ok=True,
+        data={
+            "status": "adicionado" if outcome == "added" else "ja_estava",
+            "jogo": _wishlist_brief(games[0]),
+            "total_na_wishlist": len(wishlist_store.load()),
+        },
+    )
+
+
+def _tool_remover_wishlist(args: RemoverWishlistArgs, context: Dict[str, Any]) -> ToolResult:
+    resolution = wishlist_store.resolve_in_wishlist(args.jogo)
+    if resolution.status == "ambiguous":
+        return ToolResult(ok=True, data={"status": "ambiguo", "candidatos": resolution.candidates})
+    if resolution.status == "not_found":
+        return ToolResult(ok=True, data={"status": "nao_esta_na_lista", "consulta": args.jogo})
+    game = resolution.game
+    wishlist_store.remove(game["app_id"])
+    return ToolResult(
+        ok=True,
+        data={
+            "status": "removido",
+            "jogo": _wishlist_brief(game),
+            "total_na_wishlist": len(wishlist_store.load()),
+        },
+    )
+
+
+def _tool_listar_wishlist(args: ListarWishlistArgs, context: Dict[str, Any]) -> ToolResult:
+    items = wishlist_store.load()
+    return ToolResult(
+        ok=True,
+        data={"quantidade": len(items), "jogos": [_wishlist_brief(item) for item in items]},
+    )
+
+
 def _tool_gerar_relatorio(args: GerarRelatorioArgs) -> ToolResult:
     games, missing = _resolve_games(args.app_ids)
     if not games:
@@ -341,6 +442,37 @@ TOOLS: Dict[str, ToolSpec] = {
         func=_tool_salvar_wishlist,
         requires_confirmation=True,
     ),
+    "adicionar_wishlist": ToolSpec(
+        name="adicionar_wishlist",
+        description=(
+            "Adiciona um jogo à wishlist PESSOAL do usuário (lista permanente, com link da Steam). "
+            "Passe o NOME do jogo exatamente como o usuário disse; o sistema descobre o app_id. "
+            "Não exige confirmação. Se o resultado for 'ambiguo', pergunte qual dos candidatos."
+        ),
+        args_model=AdicionarWishlistArgs,
+        func=_tool_adicionar_wishlist,
+        requires_confirmation=False,
+        uses_context=True,
+    ),
+    "remover_wishlist": ToolSpec(
+        name="remover_wishlist",
+        description=(
+            "Remove um jogo da wishlist PESSOAL do usuário. Passe o NOME do jogo como o usuário "
+            "disse. Não exige confirmação. Se o resultado for 'ambiguo', pergunte qual dos candidatos."
+        ),
+        args_model=RemoverWishlistArgs,
+        func=_tool_remover_wishlist,
+        requires_confirmation=False,
+        uses_context=True,
+    ),
+    "listar_wishlist": ToolSpec(
+        name="listar_wishlist",
+        description="Lista os jogos que estão na wishlist pessoal do usuário, com preço e link da Steam.",
+        args_model=ListarWishlistArgs,
+        func=_tool_listar_wishlist,
+        requires_confirmation=False,
+        uses_context=True,
+    ),
     "gerar_relatorio": ToolSpec(
         name="gerar_relatorio",
         description=(
@@ -352,6 +484,11 @@ TOOLS: Dict[str, ToolSpec] = {
         requires_confirmation=True,
     ),
 }
+
+
+# Ferramentas cujo resultado depende do estado da lista: repetir a mesma chamada
+# (ex.: adicionar, remover e adicionar de novo) é legítimo e não é "duplicada".
+STATEFUL_TOOLS = frozenset({"adicionar_wishlist", "remover_wishlist", "listar_wishlist"})
 
 
 def describe_tools() -> str:
@@ -379,14 +516,19 @@ def validate_args(spec: ToolSpec, raw_args: Any) -> Tuple[Optional[BaseModel], O
         raw_args = {}
     if not isinstance(raw_args, dict):
         return None, "action_input deve ser um objeto JSON."
+    # Modelos pequenos às vezes escrevem a chave como "jogo: " (copiando o formato da descrição).
+    raw_args = {str(key).strip().rstrip(":").strip(): value for key, value in raw_args.items()}
     try:
         return spec.args_model.model_validate(raw_args), None
     except ValidationError as exc:
-        return None, str(exc)
+        fields = ", ".join(spec.args_model.model_fields) or "(nenhum)"
+        return None, f"{exc}\nCampos esperados em action_input: {fields}. Use exatamente esses nomes."
 
 
-def execute(spec: ToolSpec, args: BaseModel) -> ToolResult:
+def execute(spec: ToolSpec, args: BaseModel, context: Optional[Dict[str, Any]] = None) -> ToolResult:
     try:
+        if spec.uses_context:
+            return spec.func(args, context or {})
         return spec.func(args)
     except Exception as exc:
         return ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}")
