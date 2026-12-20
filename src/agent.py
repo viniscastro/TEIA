@@ -77,17 +77,30 @@ def _system_prompt(session: AgentSession) -> str:
 def _invoke(session: AgentSession) -> tuple[Optional[str], Optional[str]]:
     messages = [{"role": "system", "content": _system_prompt(session)}]
     messages += session.memory.recent_messages()
-    try:
-        raw = chat(
-            messages,
-            temperature=config.AGENT_TEMPERATURE,
-            json_mode=True,
-            model=config.AGENT_MODEL,
-            max_tokens=config.AGENT_MAX_TOKENS,
-        )
-        return raw, None
-    except Exception as exc:
-        return None, str(exc)
+    # Modelos pequenos às vezes entram em laço de tokens repetidos e o Ollama aborta (HTTP 500).
+    # Nesse caso, repete a chamada com penalidade de repetição e mais temperatura.
+    tentativas = [
+        (config.AGENT_TEMPERATURE, {"repeat_penalty": 1.1}),
+        (max(config.AGENT_TEMPERATURE, 0.5), {"repeat_penalty": 1.3, "seed": int(time.time()) % 100000}),
+        (0.8, {"repeat_penalty": 1.3, "seed": int(time.time()) % 100000 + 1}),
+    ]
+    erro = None
+    for temperatura, opcoes in tentativas:
+        try:
+            raw = chat(
+                messages,
+                temperature=temperatura,
+                json_mode=True,
+                model=config.AGENT_MODEL,
+                max_tokens=config.AGENT_MAX_TOKENS,
+                extra_options=opcoes,
+            )
+            return raw, None
+        except Exception as exc:
+            erro = str(exc)
+            if "repeat" not in erro.lower() and "aborted" not in erro.lower():
+                break
+    return None, erro
 
 
 def _extract_json_object(text: str) -> Optional[Dict[str, Any]]:

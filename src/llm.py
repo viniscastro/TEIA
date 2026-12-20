@@ -39,6 +39,7 @@ def chat(
     json_mode: bool = False,
     model: Optional[str] = None,
     max_tokens: Optional[int] = None,
+    extra_options: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Envia mensagens de chat para o LLM e retorna o texto gerado.
 
@@ -60,6 +61,8 @@ def chat(
             options = {"temperature": float(temperature)}
             if max_tokens:
                 options["num_predict"] = int(max_tokens)
+            if extra_options:
+                options.update(extra_options)
             response = _ollama_client.chat(
                 model=model_name,
                 messages=messages,
