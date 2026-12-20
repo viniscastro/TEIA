@@ -332,6 +332,12 @@ def _tool_salvar_wishlist(args: SalvarWishlistArgs) -> ToolResult:
         return ToolResult(ok=False, error="Nenhum app_id válido informado.")
     output = write_wishlist(args.nome, games, args.observacao or "")
     output["nao_encontrados"] = missing
+    # Também alimenta a wishlist pessoal (aba "Minha Wishlist"), sem duplicar.
+    novos = 0
+    for game in games:
+        if wishlist_store.add(game) == "added":
+            novos += 1
+    output["adicionados_minha_wishlist"] = novos
     return ToolResult(ok=True, data=output)
 
 
@@ -436,7 +442,7 @@ TOOLS: Dict[str, ToolSpec] = {
         name="salvar_wishlist",
         description=(
             "AÇÃO COM EFEITO: grava a wishlist em arquivos .json, .md e .html com deep links "
-            "da Steam. Exige confirmação humana."
+            "da Steam e adiciona os jogos à wishlist pessoal (aba Minha Wishlist). Exige confirmação humana."
         ),
         args_model=SalvarWishlistArgs,
         func=_tool_salvar_wishlist,

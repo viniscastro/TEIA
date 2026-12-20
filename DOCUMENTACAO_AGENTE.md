@@ -60,7 +60,7 @@ As ferramentas são declaradas em `src/tools.py` com schemas Pydantic e um `Tool
 | `detalhes_jogo` | leitura | `DetalhesJogoArgs` | Metadados completos de um `app_id`. |
 | `jogos_parecidos` | leitura | `JogosParecidosArgs` | Jogos vetorialmente similares a um `app_id`. |
 | `calcular_orcamento` | leitura | `CalcularOrcamentoArgs` | Soma preços e verifica se cabem no orçamento. |
-| `salvar_wishlist` | **efeito** | `SalvarWishlistArgs` | Grava `.json`, `.md` e `.html` com deep links da Steam em `data/wishlists/`. |
+| `salvar_wishlist` | **efeito** | `SalvarWishlistArgs` | Grava `.json`, `.md` e `.html` com deep links da Steam em `data/wishlists/` e adiciona os jogos à lista pessoal (sem duplicar). |
 | `gerar_relatorio` | **efeito** | `GerarRelatorioArgs` | Gera relatório em Markdown em `data/reports/`. |
 | `adicionar_wishlist` | lista pessoal | `AdicionarWishlistArgs` | Adiciona um jogo, dito pelo **nome**, à Minha Wishlist. O código resolve o `app_id` (os jogos que o agente acabou de mostrar desempatam); se o nome for ambíguo devolve candidatos em vez de escolher. |
 | `remover_wishlist` | lista pessoal | `RemoverWishlistArgs` | Remove da Minha Wishlist; a busca considera só jogos que já estão na lista. |
