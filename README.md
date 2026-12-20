@@ -201,13 +201,13 @@ Documentação completa da implementação, mapeada aos requisitos da unidade: `
 | `detalhes_jogo` | leitura | Metadados completos de um `app_id`. |
 | `jogos_parecidos` | leitura | Vizinhos vetoriais de um jogo. |
 | `calcular_orcamento` | leitura | Soma preços e verifica se cabem no orçamento. |
-| `salvar_wishlist` | **efeito** | Gera `.json`, `.md` e `.html` com deep links da Steam em `data/wishlists/`. |
+| `salvar_wishlist` | **efeito** | Gera `.json`, `.md` e `.html` com deep links da Steam em `data/wishlists/` e adiciona os jogos à lista pessoal (aba Minha Wishlist), sem duplicar. |
 | `gerar_relatorio` | **efeito** | Gera relatório em Markdown em `data/reports/`. |
 | `adicionar_wishlist` | lista pessoal | Adiciona um jogo (pelo **nome**) à Minha Wishlist. Sem confirmação; se o nome for ambíguo, o agente pergunta qual. |
 | `remover_wishlist` | lista pessoal | Remove um jogo (pelo nome) da Minha Wishlist. Sem confirmação. |
 | `listar_wishlist` | leitura | Lista os jogos da Minha Wishlist com preço e link da Steam. |
 
-`salvar_wishlist` **exporta** uma wishlist nova em arquivos (com confirmação); `adicionar_wishlist`/`remover_wishlist` mexem na **lista pessoal permanente** e não pedem confirmação, porque o usuário digita o jogo e a ação é reversível.
+`salvar_wishlist` **exporta** uma wishlist nova em arquivos e também inclui os jogos na lista pessoal (com confirmação); depois de confirmar, a conversa lista os jogos incluídos; `adicionar_wishlist`/`remover_wishlist` mexem na **lista pessoal permanente** e não pedem confirmação, porque o usuário digita o jogo e a ação é reversível.
 
 ### Memória
 
@@ -233,7 +233,7 @@ Na aba **Agente (U2)**, exemplos de pedidos:
 - "Quais jogos de fazenda cabem em R$ 30? Não salve nada."
 - "Coloque Stardew Valley na minha wishlist." / "Tire Stardew Valley da minha wishlist." / "O que tem na minha wishlist?"
 
-Por padrão o agente usa `qwen2.5:3b` (`AGENT_MODEL`) para responder em poucos segundos em CPU; o modelo das demais abas continua configurável em `LLM_MODEL`.
+Por padrão o agente usa `qwen2.5:3b` (`AGENT_MODEL`) para responder em poucos segundos em CPU; o modelo das demais abas continua configurável em `LLM_MODEL`. Para decisões de ferramenta mais acertadas (ao custo de velocidade em CPU), use `AGENT_MODEL=qwen2.5:7b` no `.env`. Se o Ollama abortar a geração por repetição de tokens (erro 500), o agente tenta de novo até 3 vezes com `repeat_penalty` maior e temperatura mais alta.
 
 ### Testes e avaliação do agente
 
