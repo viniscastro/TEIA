@@ -106,7 +106,7 @@ A aba **Agente (U2)** em `app.py` oferece:
 - **Trajetória** (tabela) e **Status** (passos/pendente/finalizado) em tempo real.
 - **Nova sessão** para reiniciar o estado.
 
-Por padrão o agente usa `qwen2.5:3b` (`AGENT_MODEL`) para responder em poucos segundos em CPU.
+O agente usa `qwen2.5:7b` (`AGENT_MODEL`), mais acertado na escolha de ferramentas que o `3b`, ao custo de ser mais lento em CPU.
 
 ## Atendimento aos Requisitos da Unidade 2
 
@@ -129,7 +129,7 @@ Por padrão o agente usa `qwen2.5:3b` (`AGENT_MODEL`) para responder em poucos s
 
 ```bash
 # (Pré-requisito) modelos no Ollama
-ollama pull qwen2.5:3b
+ollama pull qwen2.5:7b
 ollama pull nomic-embed-text
 
 # Preparar dados e indexar (uma vez)

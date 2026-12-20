@@ -4,6 +4,16 @@ Recomendador de jogos da Steam a partir de pedidos em linguagem natural, utiliza
 
 Projeto desenvolvido para a disciplina **TEIA - IFPE**. A **1ª Unidade** construiu o recomendador RAG; a **2ª Unidade** o expande para um agente com ferramentas, memória, trajetória e confirmação humana.
 
+## Problema e o que o agente faz de novo
+
+Escolher um jogo na Steam é difícil: são dezenas de milhares de títulos, e o usuário pensa em termos de "algo cooperativo, relaxante e barato", não em filtros. Na **1ª Unidade** a aplicação apenas **respondia**: recebia um pedido, recuperava jogos por busca semântica (RAG) e devolvia uma recomendação.
+
+Na **2ª Unidade** o LLM passa a **agir**. O agente decide sozinho quais ferramentas chamar e em que ordem (buscar, comparar, calcular orçamento), lembra do que já foi dito na conversa, **grava** wishlists e relatórios em arquivo, mantém uma wishlist pessoal permanente e **pede confirmação humana** antes de qualquer ação com efeito. Exemplo: "monte uma wishlist de até R$ 25 com jogos cooperativos relaxantes para PC" vira busca → cálculo de orçamento → confirmação → arquivos com links da Steam. Toda a trajetória fica registrada.
+
+## Vídeo de demonstração
+
+[Assista ao vídeo do projeto com diferentes prompts (YouTube, não listado)](https://youtu.be/MSQyCZEoO1w)
+
 ## Objetivos do Projeto
 
 - **Busca Semântica:** Permitir que o usuário faça pedidos em linguagem natural (ex.: "jogo cooperativo curto e relaxante para jogar com amigos, até R$ 50").
@@ -55,6 +65,7 @@ TEIA/
 ├── .env.example           # Modelo de configuração de ambiente
 ├── .gitignore
 ├── README.md
+├── DOCUMENTACAO_AGENTE.md # Documentação do agente mapeada aos requisitos da U2
 ├── data/
 │   ├── raw/               # CSV original do dataset (ignorado no git)
 │   ├── processed/         # games.parquet limpo e caches UMAP
@@ -82,19 +93,23 @@ TEIA/
 │   ├── trajectory.py      # Log JSONL das trajetórias
 │   └── prompts/           # Prompts versionados (.txt)
 ├── tests/
-│   └── test_agent_unit.py # Testes unitários do núcleo agêntico
+│   ├── test_agent_unit.py     # Testes unitários do núcleo agêntico
+│   ├── test_wishlist.py       # Testes do módulo da wishlist pessoal
+│   ├── test_wishlist_tools.py # Testes das ferramentas de wishlist
+│   └── test_wishlist_agent.py # Testes do agente com a wishlist
 ├── eval/
 │   ├── queries.json       # Pedidos de teste com jogos esperados
 │   ├── evaluate.py        # Benchmark hit@5: Sem RAG vs RAG
 │   ├── results.md         # Tabela de resultados
 │   ├── agent_scenarios.json  # Cenários do agente (U2)
-│   └── agent_evaluate.py     # Avaliação do agente (U2)
+│   ├── agent_evaluate.py     # Avaliação do agente (U2)
+│   └── agent_results.md      # Resultados da avaliação do agente
 ├── scripts/
 │   ├── download_dataset.py # Download do dataset
 │   ├── inspect_data.py     # Inspeção inicial do dataset
 │   └── smoke_test.py       # Teste rápido do LLM e embeddings
 └── docs/
-    └── planejamento_fases_5_a_9.md
+    └── superpowers/       # Especificação e plano de implementação da wishlist
 ```
 
 ## Mapeamento Didático do Edital
@@ -115,7 +130,6 @@ TEIA/
 - **Ollama** ([ollama.com](https://ollama.com)) instalado com os modelos:
 ```bash
 ollama pull qwen2.5:7b
-ollama pull qwen2.5:3b
 ollama pull nomic-embed-text
 ollama pull bge-m3
 ```
@@ -211,7 +225,13 @@ Documentação completa da implementação, mapeada aos requisitos da unidade: `
 
 ### Memória
 
-Janela deslizante (`AGENT_MEMORY_WINDOW`) + sumarização do histórico antigo (`AGENT_SUMMARY_TRIGGER_TOKENS`). Preferências (orçamento, plataforma, coop) ficam em um dicionário que nunca é resumido, garantindo consistência entre turnos.
+Memória de curto prazo com três estratégias combinadas (`src/memory.py`):
+
+- **Janela deslizante** (`AGENT_MEMORY_WINDOW`, 6 mensagens): só as últimas mensagens vão ao LLM.
+- **Sumarização** do histórico antigo, quando a conversa passa de `AGENT_SUMMARY_TRIGGER_TOKENS` (1200 tokens).
+- **Preferências** (orçamento, plataforma, coop, multiplayer, ano) em um dicionário que nunca é resumido.
+
+**Justificativa:** o agente roda em um modelo local de 7B parâmetros, em CPU, com contexto curto e lento. Enviar o histórico completo encareceria cada passo e aumentaria o risco de o modelo se perder. A janela mantém o custo estável, e a sumarização preserva o fio da conversa sem estourar o contexto. As preferências ficam fora do resumo porque são exatamente o que o resumo mais corre o risco de perder (por exemplo, "até R$ 25"), e o agente precisa delas em todo turno.
 
 ### Segurança
 
@@ -233,7 +253,7 @@ Na aba **Agente (U2)**, exemplos de pedidos:
 - "Quais jogos de fazenda cabem em R$ 30? Não salve nada."
 - "Coloque Stardew Valley na minha wishlist." / "Tire Stardew Valley da minha wishlist." / "O que tem na minha wishlist?"
 
-Por padrão o agente usa `qwen2.5:3b` (`AGENT_MODEL`) para responder em poucos segundos em CPU; o modelo das demais abas continua configurável em `LLM_MODEL`. Para decisões de ferramenta mais acertadas (ao custo de velocidade em CPU), use `AGENT_MODEL=qwen2.5:7b` no `.env`. Se o Ollama abortar a geração por repetição de tokens (erro 500), o agente tenta de novo até 3 vezes com `repeat_penalty` maior e temperatura mais alta.
+O agente usa `qwen2.5:7b` (`AGENT_MODEL`), que escolhe as ferramentas com mais acerto que o `qwen2.5:3b`, ao custo de ser mais lento em CPU (a primeira mensagem pode levar ~20 s para carregar o modelo). O modelo das demais abas é configurável em `LLM_MODEL`. Se o Ollama abortar a geração por repetição de tokens (erro 500), o agente tenta de novo até 3 vezes com `repeat_penalty` maior e temperatura mais alta.
 
 ### Testes e avaliação do agente
 
@@ -261,15 +281,6 @@ Os resultados são salvos em `eval/agent_results.md` com métricas de conclusão
 - **Agente:** Pydantic (schemas das ferramentas) e laço ReAct próprio
 - **Tokenização:** tiktoken (cl100k_base)
 
-## Correções aplicadas
-
-Foram corrigidos quatro bugs que impediam o funcionamento correto do agente e do pipeline RAG:
-
-1. **`src/agent.py`** — Contador de passos (`step_count`) era incrementado antes da validação de confirmação humana, fazendo o agente atingir `AGENT_MAX_ITERATIONS` prematuramente e encerrar antes de concluir wishlists/relatórios. O incremento foi movido para depois de todas as validações.
-2. **`src/recommender.py`** — Filtros manuais da UI (preço máximo, plataforma) eram aplicados em `parsed_dict`, mas o retriever recebia `parsed` original sem os overrides, ignorando os filtros informados pelo usuário. Agora passa `parsed_dict` ao retriever.
-3. **`src/retriever.py`** — Mensagem de erro orientava `python src/indexer.py`, que falha por causa de imports do pacote `src`. Corrigido para `python -m src.indexer`.
-4. **`app.py`** — Botões Confirmar/Cancelar usavam `lambda` que retornava um generator sem iterá-lo, causando `ValueError: needed 6 outputs, returned 1` no Gradio. Foram criadas funções generator explícitas (`agente_confirmar_aprovado` / `agente_confirmar_recusado`).
-
 ## Limitações e Próximos Passos
 
 - **Indexação completa:** As coleções precisam estar totalmente indexadas para melhor cobertura
@@ -279,4 +290,4 @@ Foram corrigidos quatro bugs que impediam o funcionamento correto do agente e do
 
 ## Autores
 - [Jefferson Felipe](https://github.com/isjustjefferson)
-- [Vinícius Castro](https://github.com/vinicastro) 
+- [Vinícius Castro](https://github.com/viniscastro) 
