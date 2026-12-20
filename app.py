@@ -335,6 +335,22 @@ def agente_enviar(mensagem, historico, sessao):
     )
 
 
+def _lista_jogos_confirmados(pendente):
+    """Markdown com os jogos da ação confirmada (relatório/wishlist), para mostrar na conversa."""
+    app_ids = (pendente or {}).get("args", {}).get("app_ids") or []
+    if not app_ids:
+        return ""
+    try:
+        jogos, _ = toolmod._resolve_games(app_ids)
+    except Exception:
+        return ""
+    linhas = [
+        f"{i}. [{j['name']}]({wishlist.steam_url(j['app_id'])}) — ${float(j.get('price') or 0):.2f}"
+        for i, j in enumerate(jogos, start=1)
+    ]
+    return "\n".join(linhas)
+
+
 def agente_confirmar(aprovado, historico, sessao):
     historico = list(historico or [])
     if sessao is None or not sessao.pending:
@@ -357,6 +373,8 @@ def agente_confirmar(aprovado, historico, sessao):
         pending_markdown(sessao),
         gr.update(visible=True),
     )
+    pendente = dict(sessao.pending)
+    inicio = len(sessao.trajectory)
     resultado = confirm_agent(sessao, aprovado)
     if resultado.status == "final":
         texto = resultado.final_answer
@@ -364,6 +382,13 @@ def agente_confirmar(aprovado, historico, sessao):
         texto = f"Aguardando confirmação para executar '{resultado.pending['tool']}'."
     else:
         texto = resultado.final_answer or "Ação processada."
+    executou = aprovado and any(
+        r.get("action") == pendente["tool"] and r.get("status") == "ok"
+        for r in sessao.trajectory[inicio:]
+    )
+    lista = _lista_jogos_confirmados(pendente) if executou else ""
+    if lista:
+        texto = f"{texto}\n\n**Jogos incluídos:**\n{lista}"
     historico[-1] = {"role": "assistant", "content": f"{prefixo} {texto}"}
     yield (
         historico,
